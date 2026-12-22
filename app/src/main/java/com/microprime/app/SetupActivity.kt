@@ -160,7 +160,9 @@ private fun SetupScreen(
                     onClick = {
                         prefs.setTargetApps(selectedApps)
                         prefs.setTracks(selectedTracks)
-                        MicroPrimeNative.setPlaylist(selectedTracks.toTypedArray())
+                        if (MicroPrimeNative.isAvailable) {
+                            MicroPrimeNative.setPlaylist(selectedTracks.toTypedArray())
+                        }
                         if (selectedTracks.isEmpty()) {
                             message = "Выбери хотя бы один трек"
                         } else {

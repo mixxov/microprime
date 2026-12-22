@@ -14,14 +14,18 @@ object MicroPrimeNative {
     /** Загружает нативную библиотеку. Возвращает true, если ядро доступно. */
     fun init(): Boolean {
         if (loaded) return true
-        return try {
+        val ok = try {
             System.loadLibrary("microprime")
-            loaded = true
             true
         } catch (t: Throwable) {
-            loaded = false
             false
         }
+        loaded = ok
+        if (ok) {
+            // Прогреваем Rust-ядро (создаём плеер заранее).
+            nativeInit()
+        }
+        return ok
     }
 
     val isAvailable: Boolean
@@ -72,4 +76,7 @@ object MicroPrimeNative {
     external fun nativeVersion(): String
 
     external fun hasCore(): Boolean
+
+    /** Инициализирует Rust-ядро (создаёт проигрыватель). */
+    external fun nativeInit()
 }

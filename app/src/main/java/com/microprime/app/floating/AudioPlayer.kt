@@ -56,8 +56,13 @@ class AudioPlayer {
     var trackCount: Int = 0
         private set
 
+    /** Доступно ли Rust-ядро. */
+    @Volatile
+    var coreReady: Boolean = false
+        private set
+
     init {
-        MicroPrimeNative.init()
+        coreReady = MicroPrimeNative.init()
     }
 
     /** Вызывается при смене трека (индекс нового трека). */
@@ -68,6 +73,10 @@ class AudioPlayer {
 
     /** Задаёт плейлист (пути к файлам). */
     fun setPlaylist(paths: List<String>) {
+        if (!coreReady) {
+            trackCount = paths.size
+            return
+        }
         MicroPrimeNative.setPlaylist(paths.toTypedArray())
         trackCount = paths.size
     }
@@ -75,6 +84,7 @@ class AudioPlayer {
     /** Загружает трек по индексу. Возвращает true при успехе. */
     fun load(index: Int): Boolean {
         if (index < 0 || index >= trackCount) return false
+        if (!coreReady) return false
         val ok = MicroPrimeNative.loadTrack(index)
         if (ok) {
             currentIndex = index
@@ -143,6 +153,7 @@ class AudioPlayer {
     fun play() {
         if (running) return
         if (currentIndex < 0) return
+        if (!coreReady) return
         running = true
         MicroPrimeNative.play()
 
@@ -154,12 +165,14 @@ class AudioPlayer {
 
     fun pause() {
         running = false
-        MicroPrimeNative.pause()
+        if (coreReady) {
+            MicroPrimeNative.pause()
+        }
         thread?.interrupt()
         thread = null
     }
 
-    fun isPlaying(): Boolean = running && MicroPrimeNative.isPlaying()
+    fun isPlaying(): Boolean = running && coreReady && MicroPrimeNative.isPlaying()
 
     /** Переключить play/pause. */
     fun toggle() {
@@ -171,7 +184,7 @@ class AudioPlayer {
         if (trackCount <= 0) return
         val nextIndex = if (currentIndex + 1 >= trackCount) 0 else currentIndex + 1
         if (load(nextIndex)) {
-            if (running) {
+            if (running && coreReady) {
                 // Поток сам подхватит новый трек.
                 MicroPrimeNative.play()
             }
@@ -183,7 +196,7 @@ class AudioPlayer {
         if (trackCount <= 0) return
         val prevIndex = if (currentIndex - 1 < 0) trackCount - 1 else currentIndex - 1
         if (load(prevIndex)) {
-            if (running) {
+            if (running && coreReady) {
                 MicroPrimeNative.play()
             }
         }
@@ -191,24 +204,24 @@ class AudioPlayer {
 
     /** Перемотка. */
     fun seekTo(seconds: Float) {
-        MicroPrimeNative.seekSeconds(seconds)
+        if (coreReady) MicroPrimeNative.seekSeconds(seconds)
     }
 
-    fun positionMs(): Int = MicroPrimeNative.positionMs()
+    fun positionMs(): Int = if (coreReady) MicroPrimeNative.positionMs() else 0
 
-    fun durationMs(): Int = MicroPrimeNative.durationMs()
+    fun durationMs(): Int = if (coreReady) MicroPrimeNative.durationMs() else 0
 
     fun setVolumePercent(percent: Int) {
-        MicroPrimeNative.setVolumePercent(percent)
+        if (coreReady) MicroPrimeNative.setVolumePercent(percent)
     }
 
-    fun volumePercent(): Int = MicroPrimeNative.getVolumePercent()
+    fun volumePercent(): Int = if (coreReady) MicroPrimeNative.getVolumePercent() else 100
 
     fun setBassBoost(enabled: Boolean, strength: Int) {
-        MicroPrimeNative.setBassBoost(enabled, strength)
+        if (coreReady) MicroPrimeNative.setBassBoost(enabled, strength)
     }
 
-    fun isBassEnabled(): Boolean = MicroPrimeNative.isBassEnabled()
+    fun isBassEnabled(): Boolean = coreReady && MicroPrimeNative.isBassEnabled()
 
     /** Главный цикл: читает PCM из Rust и пишет в AudioTrack. */
     private fun renderLoop() {
@@ -238,7 +251,12 @@ class AudioPlayer {
                 }
             }
 
-            val pcm = MicroPrimeNative.readPcm(FRAMES_PER_CHUNK)
+            val pcm = if (coreReady) {
+                MicroPrimeNative.readPcm(FRAMES_PER_CHUNK)
+            } else {
+                Thread.sleep(100)
+                continue
+            }
             if (pcm.isEmpty()) {
                 // Трек закончился — переходим к следующему.
                 next()

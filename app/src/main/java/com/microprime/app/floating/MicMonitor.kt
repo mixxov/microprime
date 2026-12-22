@@ -32,6 +32,9 @@ class MicMonitor(private val context: Context) {
     private var thread: Thread? = null
     private val running = AtomicBoolean(false)
 
+    /** Доступно ли Rust-ядро (для DSP обработки). */
+    private val coreReady: Boolean = MicroPrimeNative.init()
+
     @Volatile
     var isActive: Boolean = false
         private set
@@ -115,7 +118,12 @@ class MicMonitor(private val context: Context) {
                 val read = rec.read(buf, 0, FRAMES)
                 if (read > 0) {
                     val input = buf.copyOf(read)
-                    val processed = MicroPrimeNative.processMicPcm(input)
+                    // Обработка в Rust: гейн + басбуст + лимитер.
+                    val processed = if (coreReady) {
+                        MicroPrimeNative.processMicPcm(input)
+                    } else {
+                        input
+                    }
                     MonitorOutput.play(processed)
                 }
             }

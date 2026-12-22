@@ -17,9 +17,9 @@ fn player() -> &'static Player {
     PLAYER.get_or_init(Player::new)
 }
 
-/// `MicroPrimeNative.init()` -> void
+/// `MicroPrimeNative.nativeInit()` -> void
 #[no_mangle]
-pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_init(
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_nativeInit(
     _env: JNIEnv,
     _class: JClass,
 ) {
