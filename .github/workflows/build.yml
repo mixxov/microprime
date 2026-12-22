@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -152,7 +152,25 @@ jobs:
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.1.0
         with:
           files: app/build/outputs/apk/debug/*.apk
-          generate_release_notes: true
+          name: MicroPrime ${{ github.ref_name }}
+          body: |
+            ## MicroPrime ${{ github.ref_name }}
+
+            Плавающий плеер для Android:
+            - громкость **1–300%** с мягким лимитером
+            - **басбуст** (biquad low-shelf, 0–12 дБ)
+            - **саундпад** — музыку слышно собеседнику в звонке
+            - **мониторинг микрофона** — слышать себя как другие
+            - автопоказ плавающего окна над выбранными приложениями
+
+            ### Установка
+            1. Скачайте `app-debug.apk` из этого релиза
+            2. Передайте на телефон и разрешите установку из неизвестных источников
+            3. При первом запуске выдайте разрешения: оверлей, микрофон, все файлы,
+               данные об использовании
+
+            > Ядро (декодирование, DSP, ресемплинг) написано на Rust,
+            > системная оболочка — на Kotlin + Jetpack Compose.
