@@ -16,6 +16,10 @@ jobs:
     name: Build Android APK
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+      ANDROID_NDK_ROOT: /usr/local/lib/android/sdk/ndk/27.2.12479018
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -77,9 +81,11 @@ jobs:
 
       - name: Build Rust audio core
         working-directory: rust/audio
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
         run: |
+          # cargo-ndk не всегда находит NDK сам — указываем путь явно.
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          echo "NDK: $ANDROID_NDK_HOME"
+          ls "$ANDROID_NDK_HOME" | head -5
           cargo ndk \
             -t arm64-v8a \
             -t armeabi-v7a \
