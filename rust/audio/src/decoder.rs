@@ -1,6 +1,7 @@
 //! Декодирование аудиофайлов через symphonia 0.5.
 
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 use symphonia::core::audio::SampleBuffer;
@@ -21,30 +22,50 @@ pub struct DecodedAudio {
     pub sample_rate: u32,
 }
 
-/// Расширение файла -> hint для symphonia (ускоряет probe).
-fn hint_for(path: &Path) -> Hint {
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        match ext.to_ascii_lowercase().as_str() {
-            "mp3" => {
-                hint.with_extension("mp3");
-            }
-            "m4a" | "mp4" | "m4b" | "aac" => {
-                hint.with_extension("m4a");
-            }
-            "wav" | "wave" => {
-                hint.with_extension("wav");
-            }
-            "ogg" | "oga" | "opus" => {
-                hint.with_extension("ogg");
-            }
-            "flac" => {
-                hint.with_extension("flac");
-            }
-            _ => {}
-        }
+/// Определяет реальный формат файла по его содержимому.
+///
+/// Используется, когда расширение файла не совпадает с настоящим форматом
+/// (частая ситуация после копирования в кэш).
+fn detect_format(path: &Path) -> Option<&'static str> {
+    let file = File::open(path).ok()?;
+    let mut buf = [0u8; 16];
+    let mut handle = file;
+    let read = handle.read(&mut buf).ok()?;
+    if read < 4 {
+        return None;
     }
-    hint
+    let head = &buf[..read];
+
+    // ID3v2 -> MP3
+    if head.starts_with(b"ID3") {
+        return Some("mp3");
+    }
+    // ID3v1 в конце файла не проверяем.
+    // "fLaC" -> FLAC
+    if head.starts_with(b"fLaC") {
+        return Some("flac");
+    }
+    // "OggS" -> OGG (Vorbis/Opus)
+    if head.starts_with(b"OggS") {
+        return Some("ogg");
+    }
+    // "RIFF"..."WAVE" -> WAV
+    if head.starts_with(b"RIFF") && read >= 12 && &buf[8..12] == b"WAVE" {
+        return Some("wav");
+    }
+    // "ftyp" -> MP4/M4A/AAC
+    if read >= 12 && &buf[4..8] == b"ftyp" {
+        return Some("m4a");
+    }
+    // ADTS AAC: 0xFF 0xF1 / 0xFF 0xF9
+    if head[0] == 0xFF && (head[1] & 0xF6) == 0xF0 {
+        return Some("m4a");
+    }
+    // MPEG-1/2 Layer III: 0xFF 0xEx/0xFx
+    if head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 {
+        return Some("mp3");
+    }
+    None
 }
 
 /// Декодирует весь файл в стерео f32.
@@ -53,7 +74,15 @@ pub fn decode_file(path: &Path) -> Result<DecodedAudio, SymphoniaError> {
     let file = Box::new(File::open(path)?);
     let mss = MediaSourceStream::new(file, Default::default());
 
-    let hint = hint_for(path);
+    let hint = match detect_format(path) {
+        Some(fmt) => {
+            let mut h = Hint::new();
+            h.with_extension(fmt);
+            h
+        }
+        // Формат определить не удалось — полагаемся на probe по содержимому.
+        None => Hint::new(),
+    };
     let probed = symphonia::default::get_probe().format(
         &hint,
         mss,
@@ -128,4 +157,54 @@ pub fn decode_file(path: &Path) -> Result<DecodedAudio, SymphoniaError> {
         samples,
         sample_rate,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(name);
+        let mut f = File::create(&path).unwrap();
+        f.write_all(bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn detects_mp3_by_id3_header() {
+        let p = write_temp("mp_test.mp3", b"ID3\x04\x00\x00\x00\x00\x00\x00");
+        assert_eq!(detect_format(&p), Some("mp3"));
+    }
+
+    #[test]
+    fn detects_flac_and_wav() {
+        let p = write_temp("flac_test.flac", b"fLaC\x00\x00\x00\x22");
+        assert_eq!(detect_format(&p), Some("flac"));
+
+        let p = write_temp("wav_test.wav", b"RIFF\x00\x00\x00\x00WAVEfmt ");
+        assert_eq!(detect_format(&p), Some("wav"));
+    }
+
+    #[test]
+    fn detects_mp4_and_ogg() {
+        let p = write_temp("m4a_test.m4a", b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00");
+        assert_eq!(detect_format(&p), Some("m4a"));
+
+        let p = write_temp("ogg_test.ogg", b"OggS\x00\x02\x00\x00\x00\x00\x00\x00");
+        assert_eq!(detect_format(&p), Some("ogg"));
+    }
+
+    #[test]
+    fn detects_raw_mpeg_frame() {
+        // MPEG-1 Layer III: 0xFF 0xFB
+        let p = write_temp("raw_mp3.mp3", b"\xFF\xFB\x90\x00\x00\x00\x00\x00");
+        assert_eq!(detect_format(&p), Some("mp3"));
+    }
+
+    #[test]
+    fn unknown_format_returns_none() {
+        let p = write_temp("unknown.bin", b"\x01\x02\x03\x04\x05\x06\x07\x08");
+        assert_eq!(detect_format(&p), None);
+    }
 }

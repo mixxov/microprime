@@ -414,6 +414,10 @@ private fun loadInstalledApps(context: Context): List<AppEntry> {
 
 /**
  * Загружает аудиофайлы из MediaStore.
+ *
+ * На Android 10+ колонка `DATA` недоступна, поэтому реальный путь к файлу
+ * может быть не найден. В таком случае файл копируется во внутренний кэш
+ * приложения, и Rust читает уже оттуда.
  */
 private fun loadAudioTracks(context: Context): List<AudioTrack> {
     val result = mutableListOf<AudioTrack>()
@@ -428,7 +432,6 @@ private fun loadAudioTracks(context: Context): List<AudioTrack> {
         MediaStore.Audio.Media._ID,
         MediaStore.Audio.Media.TITLE,
         MediaStore.Audio.Media.ARTIST,
-        MediaStore.Audio.Media.DISPLAY_NAME,
     )
 
     try {
@@ -445,10 +448,17 @@ private fun loadAudioTracks(context: Context): List<AudioTrack> {
                 val title = cursor.getString(titleCol) ?: "Без названия"
                 val artist = cursor.getString(artistCol) ?: "Неизвестный исполнитель"
 
-                // Строим реальный путь к файлу, чтобы Rust мог его прочитать.
-                val path = resolveFilePath(context, id, title)
-                if (path != null) {
-                    result.add(AudioTrack(path, title, artist))
+                // 1) Пробуем реальный путь к файлу (Android <= 9, или когда DATA доступна).
+                val directPath = resolveDirectPath(context, id)
+                if (directPath != null) {
+                    result.add(AudioTrack(directPath, title, artist))
+                    continue
+                }
+
+                // 2) Иначе копируем в кэш приложения.
+                val cached = copyToCache(context, id, title)
+                if (cached != null) {
+                    result.add(AudioTrack(cached, title, artist))
                 }
             }
         }
@@ -460,20 +470,42 @@ private fun loadAudioTracks(context: Context): List<AudioTrack> {
 }
 
 /**
- * Пытается получить реальный путь к файлу аудио.
- * Содержимое:// URI напрямую Rust не прочитает, поэтому нужен путь.
+ * Копирует аудиофайл из MediaStore во внутренний кэш приложения.
+ * Возвращает путь к скопированному файлу.
  */
-private fun resolveFilePath(context: Context, id: Long, title: String): String? {
-    // 1) Пробуем найти файл напрямую через Environment (только для <= Android 9).
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-        val dir = android.os.Environment.getExternalStoragePublicDirectory(
-            android.os.Environment.DIRECTORY_MUSIC
-        )
-        val direct = File(dir, "$title.mp3")
-        if (direct.exists()) return direct.absolutePath
+private fun copyToCache(context: Context, id: Long, title: String): String? {
+    val cacheDir = File(context.cacheDir, "tracks")
+    if (!cacheDir.exists()) {
+        cacheDir.mkdirs()
     }
 
-    // 2) Пробуем стандартные пути MediaStore (DATA column доступна на старых версиях).
+    val safeName = title.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80)
+    val target = File(cacheDir, "$id-$safeName.mp3")
+    if (target.exists() && target.length() > 0) {
+        return target.absolutePath
+    }
+
+    val uri = ContentUris.withAppendedId(
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id
+    )
+
+    return try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output ->
+                input.copyTo(output, 64 * 1024)
+            }
+        }
+        if (target.exists() && target.length() > 0) target.absolutePath else null
+    } catch (t: Throwable) {
+        null
+    }
+}
+
+/**
+ * Пытается получить реальный путь к файлу аудио через колонку DATA
+ * (доступна на Android <= 9).
+ */
+private fun resolveDirectPath(context: Context, id: Long): String? {
     try {
         val uri = ContentUris.withAppendedId(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id
@@ -490,45 +522,7 @@ private fun resolveFilePath(context: Context, id: Long, title: String): String? 
             }
         }
     } catch (t: Throwable) {
-        // Игнорируем — на Android 10+ колонка DATA недоступна.
-    }
-
-    // 3) Ищем по имени в стандартных папках (Music, Download, Music...).
-    val roots = listOf(
-        android.os.Environment.getExternalStorageDirectory(),
-        android.os.Environment.getExternalStoragePublicDirectory(
-            android.os.Environment.DIRECTORY_MUSIC
-        ),
-        android.os.Environment.getExternalStoragePublicDirectory(
-            android.os.Environment.DIRECTORY_DOWNLOADS
-        ),
-    )
-    for (root in roots) {
-        val found = findFileRecursively(root, title, 0)
-        if (found != null) return found
-    }
-
-    return null
-}
-
-/** Рекурсивный поиск файла по имени (с ограничением глубины). */
-private fun findFileRecursively(dir: File, name: String, depth: Int): String? {
-    if (depth > 3 || !dir.exists() || !dir.isDirectory) return null
-    val target = name.lowercase()
-    val children = try {
-        dir.listFiles()
-    } catch (t: Throwable) {
-        null
-    } ?: return null
-
-    for (child in children) {
-        if (child.isFile) {
-            val fileName = child.nameWithoutExtension.lowercase()
-            if (fileName == target) return child.absolutePath
-        } else if (child.isDirectory && !child.name.startsWith(".")) {
-            val found = findFileRecursively(child, name, depth + 1)
-            if (found != null) return found
-        }
+        // Игнорируем.
     }
     return null
 }
