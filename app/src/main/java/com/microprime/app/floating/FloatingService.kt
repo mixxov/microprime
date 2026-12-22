@@ -45,6 +45,9 @@ class FloatingService : Service() {
         audioPlayer.setVolumePercent(prefs.volumePercent)
         audioPlayer.setBassBoost(prefs.bassEnabled, prefs.bassStrength)
 
+        // Бесконечное воспроизведение по умолчанию.
+        audioPlayer.setRepeat(true)
+
         // Плейлист из выбранных ранее треков.
         val tracks = prefs.tracks()
         audioPlayer.setPlaylist(tracks)
@@ -52,16 +55,27 @@ class FloatingService : Service() {
         // Реакция на смену трека — обновляем заголовок в окне.
         audioPlayer.onTrackChanged = { index -> updateTrackInfo(index) }
 
-        window = FloatingWindow(this, audioPlayer, micMonitor) {
+        // Сохраняем настройки DSP, чтобы они пережили перезапуск.
+        audioPlayer.onSettingsChanged = {
+            prefs.volumePercent = audioPlayer.volumePercent()
+            prefs.bassStrength = audioPlayer.bassStrength
+            prefs.bassEnabled = audioPlayer.bassStrength > 0
+        }
+
+        val w = FloatingWindow(this, audioPlayer, micMonitor) {
             // Пользователь закрыл окно — останавливаем сервис.
             stopSelf()
         }
-        window!!.show()
+        window = w
+        // По умолчанию показываем свёрнутую плавающую иконку.
+        w.show()
 
-        // Загружаем первый трек, если есть.
+        // Загружаем первый трек и сразу запускаем — музыка играет бесконечно,
+        // даже если приложение закрыть (сервис foreground продолжает работу).
         if (tracks.isNotEmpty()) {
             audioPlayer.load(0)
             updateTrackInfo(0)
+            audioPlayer.play()
         }
 
         watcher = AppWatcher(this) { packageName ->
@@ -92,12 +106,21 @@ class FloatingService : Service() {
     /** Приложение на переднем плане изменилось. */
     private fun onForegroundAppChanged(packageName: String?) {
         val w = window ?: return
+
         if (packageName == null) {
-            w.hide()
+            // Не удалось определить текущее приложение (нет usage-stats) —
+            // не прячем окно, чтобы пользователь не потерял плеер.
+            w.show()
             return
         }
-        if (prefs.isTargetApp(packageName)) {
+
+        val targets = prefs.targetApps()
+        val shouldShow = targets.isEmpty() || prefs.isTargetApp(packageName)
+
+        if (shouldShow) {
             w.show()
+            // При уходе в другое приложение меню сворачивается в иконку.
+            w.setExpanded(false)
         } else {
             w.hide()
         }

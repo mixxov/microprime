@@ -17,6 +17,9 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
     companion object {
         private const val FILE = "microprime_prefs"
 
+        /** Максимальная громкость в процентах. */
+        const val MAX_VOLUME = 500
+
         const val KEY_TARGET_APPS = "target_apps"
         const val KEY_TRACKS = "tracks"
         const val KEY_VOLUME = "volume_percent"
@@ -64,8 +67,8 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
     // --- DSP ---
 
     var volumePercent: Int
-        get() = prefs.getInt(KEY_VOLUME, 100).coerceIn(1, 300)
-        set(value) = prefs.edit().putInt(KEY_VOLUME, value.coerceIn(1, 300)).apply()
+        get() = prefs.getInt(KEY_VOLUME, 100).coerceIn(1, MAX_VOLUME)
+        set(value) = prefs.edit().putInt(KEY_VOLUME, value.coerceIn(1, MAX_VOLUME)).apply()
 
     var bassEnabled: Boolean
         get() = prefs.getBoolean(KEY_BASS_ENABLED, false)

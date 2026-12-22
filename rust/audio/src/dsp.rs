@@ -1,7 +1,41 @@
 //! DSP ядро MicroPrime.
 //!
-//! Поток: декодированный PCM -> (upmix в стерео) -> ресемплинг -> гейн (1-300%)
-//! -> басбуст -> мягкий лимитер -> выход в i16.
+//! Поток: декодированный PCM -> (upmix в стерео) -> ресемплинг
+//! -> басбуст (low-shelf) -> компрессор -> гейн (1-500%) -> мягкий лимитер.
+//!
+//! Компрессор нужен, чтобы «вытянуть» среднюю громкость: он снижает
+//! пики, а makeup-гейн возвращает уровень — в результате средняя
+//! громкость растёт, а пики не хрустят.
+
+/// Максимальная громкость в процентах (500% = усиление сигнала в 5 раз).
+pub const MAX_VOLUME_PERCENT: i32 = 500;
+
+/// Максимальное усиление низких частот (басбуст) в дБ.
+pub const MAX_BASS_DB: f32 = 18.0;
+
+/// Частота, ниже которой усиливается бас (Гц).
+pub const BASS_SHELF_HZ: f32 = 120.0;
+
+/// Порог, до которого сигнал проходит без изменений.
+const SOFT_CLIP_THRESHOLD: f32 = 0.7;
+
+/// RMS-порог компрессора.
+const COMP_THRESHOLD: f32 = 0.10;
+
+/// Степень сжатия: 0 — линейно, 1 — полное сжатие до порога.
+const COMP_RATIO: f32 = 0.5;
+
+/// Скорость атаки (доля разницы, набираемая за один буфер).
+const COMP_ATTACK: f32 = 0.6;
+
+/// Скорость восстановления огибающей.
+const COMP_RELEASE: f32 = 0.15;
+
+/// Максимальный makeup-гейн компрессора (линейный множитель).
+const COMP_MAX_MAKEUP: f32 = 3.0;
+
+/// Порог гейта: ниже него сигнал считается тишиной.
+const COMP_GATE: f32 = 0.0015;
 
 /// Biquad low-shelf фильтр (RBJ cookbook) — используется для басбуста.
 #[derive(Clone, Copy)]
@@ -18,7 +52,7 @@ pub struct LowShelf {
 }
 
 impl LowShelf {
-    /// `boost_db` — усиление низких частот в дБ (0..=12).
+    /// `boost_db` — усиление низких частот в дБ (0..=18).
     /// `f0` — частота среза (Гц), `sample_rate` — частота дискретизации.
     pub fn new(boost_db: f32, f0: f32, sample_rate: f32) -> Self {
         let a = 10f32.powf(boost_db / 40.0);
@@ -66,9 +100,6 @@ impl LowShelf {
     }
 }
 
-/// Порог, до которого сигнал проходит без изменений.
-const SOFT_CLIP_THRESHOLD: f32 = 0.7;
-
 /// Мягкое ограничение (soft clip) — не даёт усиленному сигналу хрустнуть.
 ///
 /// Ниже порога — единичный gain. Выше — плавное насыщение к ±1.0
@@ -113,7 +144,7 @@ pub fn to_stereo(input: &[f32], src_channels: usize) -> Vec<f32> {
     out
 }
 
-/// Основной DSP-процессор: громкость 1-300% + басбуст + лимитер.
+/// Основной DSP-процессор: громкость 1-500% + басбуст + компрессор + лимитер.
 pub struct Dsp {
     sample_rate: f32,
     gain: f32,
@@ -121,6 +152,14 @@ pub struct Dsp {
     bass_strength: f32,
     shelf: LowShelf,
     shelf_active: bool,
+    /// Огибающая компрессора (RMS).
+    comp_env: f32,
+    /// Текущий gain компрессора (<= 1.0).
+    comp_gain: f32,
+    /// Makeup-гейн компрессора.
+    comp_makeup: f32,
+    /// Включён ли компрессор (для микрофона выключаем — там нужна честность).
+    comp_enabled: bool,
 }
 
 impl Dsp {
@@ -130,14 +169,28 @@ impl Dsp {
             gain: 1.0,
             bass_enabled: false,
             bass_strength: 0.5,
-            shelf: LowShelf::new(6.0, 120.0, sample_rate as f32),
+            shelf: LowShelf::new(MAX_BASS_DB / 2.0, BASS_SHELF_HZ, sample_rate as f32),
             shelf_active: false,
+            comp_env: 0.0,
+            comp_gain: 1.0,
+            comp_makeup: 1.0,
+            comp_enabled: true,
         }
     }
 
-    /// `percent` в диапазоне 1..=300 -> линейный множитель 0.01..=3.0
+    /// Включает/выключает компрессор.
+    pub fn set_compressor_enabled(&mut self, enabled: bool) {
+        self.comp_enabled = enabled;
+        if !enabled {
+            self.comp_env = 0.0;
+            self.comp_gain = 1.0;
+            self.comp_makeup = 1.0;
+        }
+    }
+
+    /// `percent` в диапазоне 1..=500 -> линейный множитель 0.01..=5.0
     pub fn set_volume_percent(&mut self, percent: i32) {
-        let p = percent.clamp(1, 300) as f32 / 100.0;
+        let p = percent.clamp(1, MAX_VOLUME_PERCENT) as f32 / 100.0;
         self.gain = p;
     }
 
@@ -145,12 +198,12 @@ impl Dsp {
         (self.gain * 100.0).round() as i32
     }
 
-    /// `strength` 0..=100 -> усиление низких 0..=12 дБ
+    /// `strength` 0..=100 -> усиление низких 0..=MAX_BASS_DB дБ
     pub fn set_bass_boost(&mut self, enabled: bool, strength: i32) {
         self.bass_enabled = enabled;
         self.bass_strength = (strength.clamp(0, 100) as f32) / 100.0;
-        let db = self.bass_strength * 12.0;
-        self.shelf = LowShelf::new(db, 120.0, self.sample_rate);
+        let db = self.bass_strength * MAX_BASS_DB;
+        self.shelf = LowShelf::new(db, BASS_SHELF_HZ, self.sample_rate);
         self.shelf_active = enabled && db > 0.01;
         self.shelf.reset();
     }
@@ -159,18 +212,63 @@ impl Dsp {
         self.bass_enabled
     }
 
+    /// Пересчитывает огибающую компрессора и возвращает (gain, makeup).
+    fn update_compressor(&mut self, buf: &[f32]) {
+        if !self.comp_enabled || buf.is_empty() {
+            self.comp_gain = 1.0;
+            self.comp_makeup = 1.0;
+            return;
+        }
+
+        // RMS буфера.
+        let mut sum = 0f32;
+        for s in buf {
+            sum += s * s;
+        }
+        let rms = (sum / buf.len() as f32).sqrt();
+
+        // Огибающая: быстро атакует, медленно отпускает.
+        if rms > self.comp_env {
+            self.comp_env += COMP_ATTACK * (rms - self.comp_env);
+        } else {
+            self.comp_env += COMP_RELEASE * (rms - self.comp_env);
+        }
+
+        if rms < COMP_GATE {
+            self.comp_gain = 1.0;
+            self.comp_makeup = 1.0;
+            return;
+        }
+
+        let env = self.comp_env.max(COMP_THRESHOLD * 0.5);
+        if env > COMP_THRESHOLD {
+            // Сжимаем к порогу по кривой `ratio`.
+            let target = COMP_THRESHOLD * (env / COMP_THRESHOLD).powf(COMP_RATIO);
+            let gain = (target / env).clamp(0.15, 1.0);
+            self.comp_gain = gain;
+            self.comp_makeup = (1.0 / gain).min(COMP_MAX_MAKEUP);
+        } else {
+            self.comp_gain = 1.0;
+            self.comp_makeup = 1.0;
+        }
+    }
+
     /// Применяет цепочку к буферу (интералив, 2 канала).
     pub fn process_buffer(&mut self, buf: &mut [f32]) {
+        // 1) Басбуст.
         if self.shelf_active {
             for s in buf.iter_mut() {
-                let v = *s * self.gain;
-                *s = soft_clip(self.shelf.process(v));
+                *s = self.shelf.process(*s);
             }
-        } else {
-            for s in buf.iter_mut() {
-                let v = *s * self.gain;
-                *s = soft_clip(v);
-            }
+        }
+
+        // 2) Компрессор (считаем по RMS уже усиленного баса сигнала).
+        self.update_compressor(buf);
+
+        // 3) Гейн пользователя + makeup + лимитер.
+        let total = self.gain * self.comp_gain * self.comp_makeup;
+        for s in buf.iter_mut() {
+            *s = soft_clip(*s * total);
         }
     }
 }
@@ -182,12 +280,12 @@ mod tests {
     #[test]
     fn volume_is_clamped() {
         let mut d = Dsp::new(48_000);
-        d.set_volume_percent(300);
-        assert_eq!(d.volume_percent(), 300);
+        d.set_volume_percent(500);
+        assert_eq!(d.volume_percent(), 500);
         d.set_volume_percent(0);
         assert_eq!(d.volume_percent(), 1);
         d.set_volume_percent(50_000);
-        assert_eq!(d.volume_percent(), 300);
+        assert_eq!(d.volume_percent(), 500);
     }
 
     #[test]
@@ -201,5 +299,74 @@ mod tests {
     fn stereo_upmix() {
         let out = to_stereo(&[0.1, 0.2, 0.3], 1);
         assert_eq!(out, vec![0.1, 0.1, 0.2, 0.2, 0.3, 0.3]);
+    }
+
+    #[test]
+    fn bass_boost_increases_low_energy() {
+        let mut d = Dsp::new(44_100);
+        // Низкочастотный синус 60 Гц.
+        let n = 4410;
+        let freq = 60.0f32;
+        let sr = 44_100.0f32;
+        let buf: Vec<f32> = (0..n)
+            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / sr).sin() * 0.5)
+            .collect();
+
+        let mut plain = buf.clone();
+        d.set_bass_boost(false, 0);
+        d.process_buffer(&mut plain);
+        let plain_rms = rms(&plain);
+
+        let mut boosted = buf.clone();
+        d.set_bass_boost(true, 100);
+        d.process_buffer(&mut boosted);
+        let boosted_rms = rms(&boosted);
+
+        assert!(
+            boosted_rms > plain_rms * 1.2,
+            "басбуст должен заметно поднять низкие: {} vs {}",
+            boosted_rms,
+            plain_rms
+        );
+    }
+
+    #[test]
+    fn compressor_reduces_crest_factor() {
+        let mut d = Dsp::new(44_100);
+        d.set_compressor_enabled(true);
+        // Сигнал с большими пиками.
+        let mut buf: Vec<f32> = (0..4096)
+            .map(|i| if i % 512 == 0 { 0.95 } else { 0.05 })
+            .collect();
+        d.process_buffer(&mut buf);
+
+        let peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
+        let rms_v = rms(&buf);
+        assert!(peak <= 1.0001, "выход не должен выходить за диапазон");
+        assert!(
+            rms_v > 0.05,
+            "компрессор должен поднять средний уровень, RMS = {}",
+            rms_v
+        );
+    }
+
+    #[test]
+    fn output_never_exceeds_range() {
+        let mut d = Dsp::new(44_100);
+        d.set_volume_percent(500);
+        d.set_bass_boost(true, 100);
+        let mut buf: Vec<f32> = (0..2048).map(|i| (i as f32 * 0.01).sin()).collect();
+        d.process_buffer(&mut buf);
+        for s in buf {
+            assert!(s.abs() <= 1.0001);
+        }
+    }
+
+    fn rms(buf: &[f32]) -> f32 {
+        let mut sum = 0f32;
+        for s in buf {
+            sum += s * s;
+        }
+        (sum / buf.len().max(1) as f32).sqrt()
     }
 }

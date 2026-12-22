@@ -21,6 +21,12 @@ class AudioPlayer {
         private const val CHANNEL_COUNT = 2
         private const val FRAMES_PER_CHUNK = 2048
 
+        /** Максимальная громкость в процентах (500% = усиление в 5 раз). */
+        const val MAX_VOLUME_PERCENT = 500
+
+        /** Максимальный басбуст в дБ (при силе 100). */
+        const val MAX_BASS_DB = 18
+
         /**
          * Режим звука для «саундпада».
          *
@@ -61,6 +67,11 @@ class AudioPlayer {
     var coreReady: Boolean = false
         private set
 
+    /** Бесконечное воспроизведение: последний трек играет по кругу. */
+    @Volatile
+    var repeat: Boolean = true
+        private set
+
     init {
         coreReady = MicroPrimeNative.init()
     }
@@ -70,6 +81,9 @@ class AudioPlayer {
 
     /** Вызывается при смене состояния play/pause. */
     var onPlayingChanged: ((Boolean) -> Unit)? = null
+
+    /** Вызывается при изменении громкости/баса/режима — чтобы сохранить в Prefs. */
+    var onSettingsChanged: (() -> Unit)? = null
 
     /** Задаёт плейлист (пути к файлам). */
     fun setPlaylist(paths: List<String>) {
@@ -202,6 +216,13 @@ class AudioPlayer {
         }
     }
 
+    /** Включает/выключает бесконечное воспроизведение. */
+    fun setRepeat(enabled: Boolean) {
+        repeat = enabled
+    }
+
+    fun isRepeatEnabled(): Boolean = repeat
+
     /** Перемотка. */
     fun seekTo(seconds: Float) {
         if (coreReady) MicroPrimeNative.seekSeconds(seconds)
@@ -212,16 +233,28 @@ class AudioPlayer {
     fun durationMs(): Int = if (coreReady) MicroPrimeNative.durationMs() else 0
 
     fun setVolumePercent(percent: Int) {
-        if (coreReady) MicroPrimeNative.setVolumePercent(percent)
+        if (coreReady) MicroPrimeNative.setVolumePercent(percent.coerceIn(1, MAX_VOLUME_PERCENT))
+        onSettingsChanged?.invoke()
     }
 
-    fun volumePercent(): Int = if (coreReady) MicroPrimeNative.getVolumePercent() else 100
+    fun volumePercent(): Int = if (coreReady) {
+        MicroPrimeNative.getVolumePercent().coerceIn(1, MAX_VOLUME_PERCENT)
+    } else {
+        100
+    }
 
     fun setBassBoost(enabled: Boolean, strength: Int) {
-        if (coreReady) MicroPrimeNative.setBassBoost(enabled, strength)
+        bassStrength = strength.coerceIn(0, 100)
+        if (coreReady) MicroPrimeNative.setBassBoost(enabled, bassStrength)
+        onSettingsChanged?.invoke()
     }
 
     fun isBassEnabled(): Boolean = coreReady && MicroPrimeNative.isBassEnabled()
+
+    /** Текущая сила басбуста (0..100). */
+    @Volatile
+    var bassStrength: Int = 0
+        private set
 
     /** Главный цикл: читает PCM из Rust и пишет в AudioTrack. */
     private fun renderLoop() {
@@ -258,10 +291,27 @@ class AudioPlayer {
                 continue
             }
             if (pcm.isEmpty()) {
-                // Трек закончился — переходим к следующему.
-                next()
+                // Трек закончился. Если включён повтор — крутим по кругу,
+                // иначе — останавливаемся на последнем треке.
+                if (!repeat || trackCount <= 0) {
+                    running = false
+                    break
+                }
+                if (trackCount == 1) {
+                    // Один трек — перезагружаем его с начала.
+                    if (currentIndex >= 0) {
+                        MicroPrimeNative.seekSeconds(0f)
+                        MicroPrimeNative.play()
+                    }
+                } else {
+                    next()
+                }
                 // Даём новому треку время на подготовку.
-                Thread.sleep(80)
+                try {
+                    Thread.sleep(80)
+                } catch (e: InterruptedException) {
+                    break
+                }
                 continue
             }
 

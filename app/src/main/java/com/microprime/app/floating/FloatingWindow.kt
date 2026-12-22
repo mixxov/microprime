@@ -4,18 +4,20 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
-import android.os.Process
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import com.microprime.app.data.Prefs
-import com.microprime.app.rust.MicroPrimeNative
 
 /**
  * Плавающее окно поверх других приложений.
  *
- * Создаёт [PlayerView] и добавляет его в WindowManager
- * с типом `TYPE_APPLICATION_OVERLAY`.
+ * Два состояния:
+ *  - свёрнутое — маленькая круглая иконка приложения (тап раскрывает меню);
+ *  - раскрытое — полное меню плеера.
+ *
+ * Окно создаётся с типом `TYPE_APPLICATION_OVERLAY`.
  */
 class FloatingWindow(
     private val context: Context,
@@ -24,10 +26,12 @@ class FloatingWindow(
     private val onClose: () -> Unit,
 ) {
     companion object {
-        // Ширина окна в dp.
+        // Ширина раскрытого окна в dp.
         private const val WIDTH_DP = 300f
-        // Высота окна в dp.
-        private const val HEIGHT_DP = 232f
+        // Высота раскрытого окна в dp.
+        private const val HEIGHT_DP = 268f
+        // Размер свёрнутой иконки в dp.
+        private const val BUBBLE_DP = 56f
     }
 
     private val windowManager: WindowManager =
@@ -44,9 +48,13 @@ class FloatingWindow(
     private var x = 0
     private var y = 0
 
+    /** Развёрнуто ли окно в полное меню. */
+    private var expanded = false
+
     init {
         val density = context.resources.displayMetrics.density
-        x = (context.resources.displayMetrics.widthPixels - (WIDTH_DP * density).toInt()).toInt() / 2
+        x = ((context.resources.displayMetrics.widthPixels - (WIDTH_DP * density).toInt()) / 2)
+            .coerceAtLeast(0)
         y = (60 * density).toInt()
     }
 
@@ -59,6 +67,7 @@ class FloatingWindow(
             player = player,
             monitor = monitor,
             onDrag = { dx, dy -> moveBy(dx, dy) },
+            onToggleExpand = { toggleExpand() },
             onClose = { onClose() },
         )
         playerView = pv
@@ -72,7 +81,7 @@ class FloatingWindow(
         return frame
     }
 
-    private fun buildParams(): WindowManager.LayoutParams {
+    private fun buildParams(expanded: Boolean): WindowManager.LayoutParams {
         val density = context.resources.displayMetrics.density
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -81,9 +90,20 @@ class FloatingWindow(
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val widthPx = if (expanded) {
+            (WIDTH_DP * density).toInt()
+        } else {
+            (BUBBLE_DP * density).toInt()
+        }
+        val heightPx = if (expanded) {
+            (HEIGHT_DP * density).toInt()
+        } else {
+            (BUBBLE_DP * density).toInt()
+        }
+
         return WindowManager.LayoutParams(
-            (WIDTH_DP * density).toInt(),
-            (HEIGHT_DP * density).toInt(),
+            widthPx,
+            heightPx,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -109,9 +129,13 @@ class FloatingWindow(
         }
 
         val view = buildView()
-        val params = buildParams()
+        val params = buildParams(expanded)
         layoutParams = params
         root = view
+
+        // Синхронизируем свежий PlayerView с текущим состоянием.
+        playerView?.collapsed = !expanded
+        playerView?.syncState()
 
         try {
             windowManager.addView(view, params)
@@ -140,6 +164,34 @@ class FloatingWindow(
         hide()
     }
 
+    /** Переключает свёрнутое/раскрытое состояние. */
+    fun toggleExpand() {
+        setExpanded(!expanded)
+    }
+
+    /** Устанавливает состояние окна: свёрнуто (иконка) или раскрыто (меню). */
+    fun setExpanded(value: Boolean) {
+        if (expanded == value) return
+        expanded = value
+        playerView?.collapsed = !value
+
+        val params = layoutParams ?: return
+        val density = context.resources.displayMetrics.density
+        val sizePx = if (value) {
+            (WIDTH_DP * density).toInt()
+        } else {
+            (BUBBLE_DP * density).toInt()
+        }
+        params.width = sizePx
+        params.height = sizePx
+
+        try {
+            root?.let { windowManager.updateViewLayout(it, params) }
+        } catch (t: Throwable) {
+            // Игнорируем.
+        }
+    }
+
     /** Перемещает окно на заданное смещение. */
     private fun moveBy(dx: Float, dy: Float) {
         val params = layoutParams ?: return
@@ -148,8 +200,8 @@ class FloatingWindow(
 
         // Держим окно в пределах экрана.
         val density = context.resources.displayMetrics.density
-        val maxX = context.resources.displayMetrics.widthPixels - (WIDTH_DP * density).toInt()
-        val maxY = context.resources.displayMetrics.heightPixels - (HEIGHT_DP * density).toInt()
+        val maxX = context.resources.displayMetrics.widthPixels - params.width
+        val maxY = context.resources.displayMetrics.heightPixels - params.height
         params.x = params.x.coerceIn(0, maxOf(0, maxX))
         params.y = params.y.coerceIn(0, maxOf(0, maxY))
 

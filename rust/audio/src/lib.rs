@@ -3,7 +3,7 @@
 //! Отвечает за:
 //! * декодирование файлов (mp3/m4a/wav/ogg/flac/aac) через symphonia,
 //! * ресемплинг до единой выходной частоты,
-//! * DSP: громкость 1-300%, басбуст, мягкий лимитер,
+//! * DSP: громкость 1-500%, басбуст, компрессор, мягкий лимитер,
 //! * подготовку PCM для Android AudioTrack,
 //! * обработку PCM с микрофона (мониторинг «как слышат другие»).
 
@@ -74,7 +74,7 @@ impl Player {
     }
 
     pub fn set_volume_percent(&self, percent: i32) {
-        let p = percent.clamp(1, 300);
+        let p = percent.clamp(1, dsp::MAX_VOLUME_PERCENT);
         self.volume_percent.store(p, Ordering::Relaxed);
         if let Ok(mut inner) = self.inner.lock() {
             inner.dsp.set_volume_percent(p);
@@ -208,8 +208,12 @@ impl Player {
 
     /// Обрабатывает PCM с микрофона: применяет гейн + басбуст + лимитер.
     /// Используется для мониторинга «как слышат другие».
+    ///
+    /// Компрессор здесь отключён: для мониторинга важна честность сигнала,
+    /// а не «продавливание» громкости.
     pub fn process_mic_pcm(&self, input: &[i16]) -> Vec<i16> {
         let mut dsp = Dsp::new(44_100);
+        dsp.set_compressor_enabled(false);
         dsp.set_volume_percent(self.volume_percent());
         dsp.set_bass_boost(
             self.bass_enabled.load(Ordering::Relaxed),

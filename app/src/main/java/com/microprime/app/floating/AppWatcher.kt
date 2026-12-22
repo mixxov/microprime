@@ -51,7 +51,7 @@ class AppWatcher(
             ?: return null
 
         val now = System.currentTimeMillis()
-        val begin = now - 5_000
+        val begin = now - 10_000
 
         val events = try {
             usm.queryEvents(begin, now)
@@ -59,31 +59,52 @@ class AppWatcher(
             return null
         }
 
-        var latest: String? = null
-        var latestAt = 0L
+        // Кто последний ушёл на передний план и ещё не ушёл в фон.
+        val resumed = HashMap<String, Long>()
+        val stopped = HashMap<String, Long>()
 
         val event = UsageEvents.Event()
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    if (event.timeStamp >= latestAt) {
-                        latestAt = event.timeStamp
-                        latest = event.packageName
-                    }
-                }
+                UsageEvents.Event.ACTIVITY_RESUMED,
                 UsageEvents.Event.ACTIVITY_PAUSED,
                 UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    // Если наш пакет ушёл в фон — текущим считаем следующий.
-                    if (event.packageName == latest && event.timeStamp >= latestAt) {
-                        latest = null
-                        latestAt = event.timeStamp
+                    val pkg = event.packageName ?: continue
+                    val at = event.timeStamp
+                    when (event.eventType) {
+                        UsageEvents.Event.ACTIVITY_RESUMED -> resumed[pkg] = at
+                        else -> stopped[pkg] = at
                     }
                 }
             }
         }
 
-        return latest
+        if (resumed.isEmpty()) return null
+
+        // Из кандидатов (те, кто был на переднем плане) выбираем того,
+        // у кого момент «ухода в фон» старше момента «выхода на передний план».
+        var best: String? = null
+        var bestAt = Long.MIN_VALUE
+        for ((pkg, at) in resumed) {
+            val gone = stopped[pkg] ?: continue
+            if (gone > at && gone > bestAt) {
+                bestAt = gone
+                best = pkg
+            }
+        }
+
+        // Если никто не ушёл в фон — берём самого последнего из RESUMED.
+        if (best == null) {
+            for ((pkg, at) in resumed) {
+                if (at > bestAt) {
+                    bestAt = at
+                    best = pkg
+                }
+            }
+        }
+
+        return best
     }
 
     companion object {

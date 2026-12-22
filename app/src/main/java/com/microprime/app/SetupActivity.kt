@@ -107,6 +107,19 @@ private fun SetupScreen(
         loading = false
     }
 
+    // Поиск по списку приложений.
+    var appQuery by remember { mutableStateOf("") }
+    val filteredApps = remember(apps, appQuery) {
+        if (appQuery.isBlank()) {
+            apps
+        } else {
+            val q = appQuery.trim().lowercase()
+            apps.filter {
+                it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+            }
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -208,7 +221,10 @@ private fun SetupScreen(
 
             when (tab) {
                 0 -> AppsTab(
-                    apps = apps,
+                    apps = filteredApps,
+                    totalCount = apps.size,
+                    query = appQuery,
+                    onQueryChange = { appQuery = it },
                     loading = loading,
                     selected = selectedApps,
                     onToggle = { pkg ->
@@ -239,6 +255,9 @@ private fun SetupScreen(
 @Composable
 private fun AppsTab(
     apps: List<AppEntry>,
+    totalCount: Int,
+    query: String,
+    onQueryChange: (String) -> Unit,
     loading: Boolean,
     selected: Set<String>,
     onToggle: (String) -> Unit,
@@ -249,23 +268,43 @@ private fun AppsTab(
         }
         return
     }
-    if (apps.isEmpty()) {
+    if (totalCount == 0) {
         EmptyState(Icons.Filled.Apps, "Приложения не найдены")
         return
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items(apps, key = { it.packageName }) { app ->
-            SelectionRow(
-                icon = app.icon,
-                title = app.label,
-                subtitle = app.packageName,
-                checked = selected.contains(app.packageName),
-                onClick = { onToggle(app.packageName) },
-            )
+
+    Column(Modifier.fillMaxSize()) {
+        // Поиск
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            placeholder = { Text("Поиск: ${apps.size} из $totalCount") },
+        )
+
+        if (apps.isEmpty()) {
+            EmptyState(Icons.Filled.Search, "Ничего не найдено")
+            return
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(apps, key = { it.packageName }) { app ->
+                SelectionRow(
+                    icon = app.icon,
+                    title = app.label,
+                    subtitle = app.packageName,
+                    checked = selected.contains(app.packageName),
+                    onClick = { onToggle(app.packageName) },
+                )
+            }
         }
     }
 }
@@ -389,29 +428,81 @@ data class AudioTrack(
 )
 
 /**
- * Загружает список установленных приложений (кроме системных и своего).
+ * Загружает список ВСЕХ установленных приложений.
+ *
+ * Раньше использовался только `CATEGORY_LAUNCHER` — из-за этого в списке
+ * не было части приложений (лаунчеров, системных, без иконки в меню).
+ * Теперь берём полный список пакетов через `getInstalledPackages`.
  */
 private fun loadInstalledApps(context: Context): List<AppEntry> {
     val pm = context.packageManager
-    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+
+    // Основной источник — все установленные пакеты.
     val packages = try {
-        pm.queryIntentActivities(intent, 0)
+        @Suppress("DEPRECATION")
+        pm.getInstalledPackages(0)
     } catch (t: Throwable) {
         emptyList()
     }
 
-    val entries = packages.mapNotNull { info ->
-        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-        if (pkg == context.packageName) return@mapNotNull null
+    val entries = mutableListOf<AppEntry>()
+
+    for (info in packages) {
+        val pkg = info.packageName ?: continue
+        if (pkg == context.packageName) continue
+
+        // Пропускаем «служебные» пакеты, которыми нельзя пользоваться.
+        if (isSystemOnly(context, info)) continue
+
         val label = try {
-            info.loadLabel(pm).toString()
+            info.applicationInfo?.loadLabel(pm)?.toString()?.ifBlank { pkg } ?: pkg
         } catch (t: Throwable) {
             pkg
         }
-        AppEntry(pkg, label, Icons.Filled.Apps)
+
+        entries.add(AppEntry(pkg, label, Icons.Filled.Apps))
+    }
+
+    // Дополнительно добавием приложения, у которых есть launcher-активность
+    // (на случай, если getInstalledPackages отфильтровал что-то).
+    try {
+        val launcher = pm.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
+        )
+        for (info in launcher) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            if (pkg == context.packageName) continue
+            if (entries.any { it.packageName == pkg }) continue
+            val label = try {
+                info.loadLabel(pm).toString().ifBlank { pkg }
+            } catch (t: Throwable) {
+                pkg
+            }
+            entries.add(AppEntry(pkg, label, Icons.Filled.Apps))
+        }
+    } catch (t: Throwable) {
+        // Игнорируем.
     }
 
     return entries.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
+}
+
+/**
+ * Отсеивает пакеты, которые пользователь не считает «приложениями»:
+ * системные утилиты Android без нормального названия.
+ */
+private fun isSystemOnly(context: Context, info: android.content.pm.PackageInfo): Boolean {
+    return try {
+        val appInfo = info.applicationInfo ?: return false
+        // Системный пакет (FLAG_SYSTEM) без нормального названия — утилита.
+        if (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) {
+            return false
+        }
+        val label = appInfo.loadLabel(context.packageManager)?.toString() ?: ""
+        label.isBlank() || label == info.packageName
+    } catch (t: Throwable) {
+        false
+    }
 }
 
 /**
