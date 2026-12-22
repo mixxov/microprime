@@ -332,32 +332,51 @@ class AudioPlayer {
         playingStarted = false
     }
 
+    /**
+     * Освобождает AudioTrack.
+     *
+     * Освобождение отложенное: render-поток мог писать в этот трек в момент
+     * вызова (смена трека, смена режима), и мгновенный `release()` привёл бы
+     * к use-after-free и падению в нативном коде.
+     */
     private fun releaseTrack() {
         playingStarted = false
         // Сначала отпускаем ссылку — render-поток увидит null и не будет писать
-        // в освобождаемый трек. Даём текущей записи завершиться.
+        // в освобождаемый трек.
         val old = track
         track = null
         if (old == null) return
-        try {
-            Thread.sleep(120)
-        } catch (t: Throwable) {
-            // Игнорируем.
-        }
-        try {
-            old.stop()
-        } catch (t: Throwable) {
-            // Игнорируем.
-        }
-        try {
-            old.release()
-        } catch (t: Throwable) {
-            // Игнорируем.
+
+        Thread({
+            // Даём render-потоку гарантированно закончить текущую запись.
+            try {
+                Thread.sleep(600)
+            } catch (e: InterruptedException) {
+            }
+            try {
+                old.stop()
+            } catch (t: Throwable) {
+                // Игнорируем.
+            }
+            try {
+                old.release()
+            } catch (t: Throwable) {
+                // Игнорируем.
+            }
+        }, "MicroPrime-TrackCleanup").apply {
+            isDaemon = true
+            start()
         }
     }
 
     fun release() {
         pause()
         releaseTrack()
+        // Даём cleanup-потоку освободить трек, чтобы приложение не оставляло
+        // «висящий» AudioTrack в системе.
+        try {
+            Thread.sleep(700)
+        } catch (e: InterruptedException) {
+        }
     }
 }
