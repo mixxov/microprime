@@ -51,6 +51,10 @@ class FloatingWindow(
     /** Развёрнуто ли окно в полное меню. */
     private var expanded = false
 
+    /** Заголовок и исполнитель текущего трека (переживают hide/show). */
+    private var trackTitle: String = "Нет трека"
+    private var trackArtist: String = ""
+
     init {
         val density = context.resources.displayMetrics.density
         x = ((context.resources.displayMetrics.widthPixels - (WIDTH_DP * density).toInt()) / 2)
@@ -135,6 +139,8 @@ class FloatingWindow(
 
         // Синхронизируем свежий PlayerView с текущим состоянием.
         playerView?.collapsed = !expanded
+        playerView?.trackTitle = trackTitle
+        playerView?.trackArtist = trackArtist
         playerView?.syncState()
 
         try {
@@ -217,6 +223,8 @@ class FloatingWindow(
 
     /** Обновляет данные в плеере (после смены трека). */
     fun updateTrackInfo(title: String, artist: String) {
+        trackTitle = title
+        trackArtist = artist
         playerView?.trackTitle = title
         playerView?.trackArtist = artist
     }
