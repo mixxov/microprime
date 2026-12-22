@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Sound waves -->
+    <path
+        android:pathData="M38,47 q -9,7 0,14"
+        android:strokeColor="#9DB8FF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.85" />
+    <path
+        android:pathData="M33.5,39 q -17,17 0,30"
+        android:strokeColor="#9DB8FF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.85" />
+    <path
+        android:pathData="M29,31 q -25,25 0,46"
+        android:strokeColor="#9DB8FF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:strokeAlpha="0.85" />
+
+    <!-- Speaker body -->
+    <path
+        android:pathData="M41,43 h36 a7,7 0 0 1 7,7 v8 a7,7 0 0 1 -7,7 h-36 a7,7 0 0 1 -7,-7 v-8 a7,7 0 0 1 7,-7 z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Speaker cone -->
+    <path
+        android:pathData="M83,42 a12,12 0 1 1 0,24 a12,12 0 1 1 0,-24 z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M83,47.5 a6.5,6.5 0 1 1 0,13 a6.5,6.5 0 1 1 0,-13 z"
+        android:strokeColor="#6E86D6"
+        android:strokeWidth="2.4"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M83,50.8 a3.2,3.2 0 1 1 0,6.4 a3.2,3.2 0 1 1 0,-6.4 z"
+        android:fillColor="#6E86D6" />
+
+</vector>

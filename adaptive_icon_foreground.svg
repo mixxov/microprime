@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <!-- Content fits inside the 66dp safe zone (21..87) -->
+  <defs>
+    <linearGradient id="speaker" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D9E4FF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Sound waves -->
+  <g fill="none" stroke="#9DB8FF" stroke-width="3.6" stroke-linecap="round" opacity="0.85">
+    <path d="M38 47 q -9 7 0 14"/>
+    <path d="M33.5 39 q -17 17 0 30"/>
+    <path d="M29 31 q -25 25 0 46"/>
+  </g>
+
+  <!-- Speaker body -->
+  <g>
+    <rect x="41" y="43" width="36" height="22" rx="7" fill="url(#speaker)"/>
+    <circle cx="83" cy="54" r="12" fill="url(#speaker)"/>
+    <circle cx="83" cy="54" r="6.5" fill="none" stroke="#6E86D6" stroke-width="2.4"/>
+    <circle cx="83" cy="54" r="3.2" fill="#6E86D6"/>
+  </g>
+</svg>

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5B8DEF"/>
+      <stop offset="1" stop-color="#3B3F9E"/>
+    </linearGradient>
+    <linearGradient id="speaker" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D9E4FF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded square background -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+
+  <!-- Sound waves -->
+  <g fill="none" stroke="#9DB8FF" stroke-width="22" stroke-linecap="round">
+    <path d="M160 232 q -56 24 0 48" opacity="0.55"/>
+    <path d="M140 196 q -92 60 0 120" opacity="0.45"/>
+    <path d="M120 160 q -128 96 0 192" opacity="0.35"/>
+  </g>
+
+  <!-- Speaker body -->
+  <g>
+    <rect x="176" y="200" width="160" height="112" rx="30" fill="url(#speaker)"/>
+    <circle cx="364" cy="256" r="58" fill="url(#speaker)"/>
+    <circle cx="364" cy="256" r="30" fill="none" stroke="#6E86D6" stroke-width="12"/>
+    <circle cx="364" cy="256" r="14" fill="#6E86D6"/>
+  </g>
+</svg>

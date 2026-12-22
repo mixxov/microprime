@@ -1,0 +1,46 @@
+<resources>
+    <string name="app_name">MicroPrime</string>
+    <string name="setup_title">MicroPrime — настройка</string>
+
+    <!-- Онбординг -->
+    <string name="onb_welcome">MicroPrime</string>
+    <string name="onb_subtitle">Плавающий плеер, басбуст и звук в микрофон</string>
+    <string name="onb_perm_overlay">Разрешение «поверх окон»</string>
+    <string name="onb_perm_overlay_desc">Нужно, чтобы плеер показывался поверх других приложений</string>
+    <string name="onb_perm_mic">Доступ к микрофону</string>
+    <string name="onb_perm_mic_desc">Нужно, чтобы слышать себя так, как слышат другие</string>
+    <string name="onb_perm_files">Доступ ко всем файлам</string>
+    <string name="onb_perm_files_desc">Нужно, чтобы выбрать музыку с телефона</string>
+    <string name="onb_perm_usage">Данные об использовании</string>
+    <string name="onb_perm_usage_desc">Нужно, чтобы знать, какое приложение сейчас открыто</string>
+    <string name="onb_start">Начать</string>
+    <string name="onb_next">Дальше</string>
+    <string name="onb_skip">Пропустить</string>
+    <string name="onb_grant">Выдать</string>
+
+    <!-- Настройка -->
+    <string name="setup_pick_apps">В каких приложениях показывать плеер</string>
+    <string name="setup_pick_apps_desc">Отметь приложения — плеер появится над ними автоматически</string>
+    <string name="setup_pick_music">Музыка для плав-окна</string>
+    <string name="setup_pick_music_desc">Выбери треки, они попадут в плейлист</string>
+    <string name="setup_finish">Готово</string>
+    <string name="setup_no_apps">Установленные приложения не найдены</string>
+    <string name="setup_no_tracks">Аудиофайлы не найдены</string>
+
+    <!-- Плавающее окно -->
+    <string name="floating_title">MicroPrime</string>
+    <string name="floating_play">Воспроизвести</string>
+    <string name="floating_pause">Пауза</string>
+    <string name="floating_next">Следующий трек</string>
+    <string name="floating_prev">Предыдущий трек</string>
+    <string name="floating_close">Скрыть</string>
+    <string name="floating_volume">Громкость</string>
+    <string name="floating_bass">Басбуст</string>
+    <string name="floating_monitor">Монитор микрофона</string>
+    <string name="floating_monitor_desc">Слышать себя так, как слышат другие</string>
+
+    <!-- Уведомление сервиса -->
+    <string name="service_channel_name">MicroPrime</string>
+    <string name="service_channel_desc">Плеер в фоновом режиме</string>
+    <string name="service_notification">MicroPrime активен</string>
+</resources>

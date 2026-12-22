@@ -1,0 +1,32 @@
+# Rust
+target/
+**/target/
+
+# Cargo.lock ДОЛЖЕН быть в git (для воспроизводимых сборок в CI)
+# Cargo.lock
+
+# Gradle / Android
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Нативные библиотеки собираются в CI (cargo-ndk) — в репозитории их нет
+app/src/main/jniLibs/
+
+# Keystore
+*.keystore
+*.jks
+keystore.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store

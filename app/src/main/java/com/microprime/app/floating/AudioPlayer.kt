@@ -1,0 +1,295 @@
+package com.microprime.app.floating
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.Build
+import android.os.Process
+import com.microprime.app.rust.MicroPrimeNative
+
+/**
+ * Воспроизведение музыки через AudioTrack.
+ *
+ * PCM генерируется Rust-ядром (декодирование + DSP: громкость 1-300%,
+ * басбуст, лимитер) и сюда приходит готовыми блоками.
+ */
+class AudioPlayer {
+
+    companion object {
+        private const val SAMPLE_RATE = 44100
+        private const val CHANNEL_COUNT = 2
+        private const val FRAMES_PER_CHUNK = 2048
+
+        /**
+         * Режим звука для «саундпада».
+         *
+         * В этом режиме система переключает аудиоустройство на голосовой
+         * профиль, и собеседник в звонке слышит то, что играет в динамик.
+         */
+        const val MODE_SOUND = 0
+        /** Обычный режим — музыка только в динамик, для себя. */
+        const val MODE_NORMAL = 1
+    }
+
+    private var track: AudioTrack? = null
+    private var thread: Thread? = null
+
+    @Volatile
+    private var running = false
+
+    /** Был ли AudioTrack уже переведён в состояние воспроизведения. */
+    @Volatile
+    private var playingStarted = false
+
+    @Volatile
+    var mode: Int = MODE_SOUND
+        private set
+
+    /** Индекс текущего трека. */
+    @Volatile
+    var currentIndex: Int = -1
+        private set
+
+    /** Количество треков в плейлисте. */
+    @Volatile
+    var trackCount: Int = 0
+        private set
+
+    init {
+        MicroPrimeNative.init()
+    }
+
+    /** Вызывается при смене трека (индекс нового трека). */
+    var onTrackChanged: ((Int) -> Unit)? = null
+
+    /** Вызывается при смене состояния play/pause. */
+    var onPlayingChanged: ((Boolean) -> Unit)? = null
+
+    /** Задаёт плейлист (пути к файлам). */
+    fun setPlaylist(paths: List<String>) {
+        MicroPrimeNative.setPlaylist(paths.toTypedArray())
+        trackCount = paths.size
+    }
+
+    /** Загружает трек по индексу. Возвращает true при успехе. */
+    fun load(index: Int): Boolean {
+        if (index < 0 || index >= trackCount) return false
+        val ok = MicroPrimeNative.loadTrack(index)
+        if (ok) {
+            currentIndex = index
+            buildTrack()
+            onTrackChanged?.invoke(index)
+        }
+        return ok
+    }
+
+    /** Создаёт AudioTrack с нужным режимом. */
+    private fun buildTrack() {
+        releaseTrack()
+        playingStarted = false
+
+        val minBuffer = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val bufferSize = maxOf(minBuffer, FRAMES_PER_CHUNK * CHANNEL_COUNT * 2 * 4)
+
+        val attributes = if (mode == MODE_SOUND) {
+            // Голосовой профиль — музыку слышно собеседнику в звонке.
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        } else {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+        }
+
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .build()
+
+        track = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            AudioTrack(
+                attributes, format, bufferSize, AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+            )
+        }
+    }
+
+    /** Переключает режим звука (soundpad / обычный). Пересоздаёт AudioTrack. */
+    fun setMode(newMode: Int) {
+        if (mode == newMode) return
+        mode = newMode
+        if (currentIndex >= 0) {
+            buildTrack()
+        }
+    }
+
+    /** Запускает воспроизведение в фоновом потоке. */
+    fun play() {
+        if (running) return
+        if (currentIndex < 0) return
+        running = true
+        MicroPrimeNative.play()
+
+        thread = Thread({ renderLoop() }, "MicroPrime-Audio").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
+    fun pause() {
+        running = false
+        MicroPrimeNative.pause()
+        thread?.interrupt()
+        thread = null
+    }
+
+    fun isPlaying(): Boolean = running && MicroPrimeNative.isPlaying()
+
+    /** Переключить play/pause. */
+    fun toggle() {
+        if (isPlaying()) pause() else play()
+    }
+
+    /** Следующий трек. */
+    fun next() {
+        if (trackCount <= 0) return
+        val nextIndex = if (currentIndex + 1 >= trackCount) 0 else currentIndex + 1
+        if (load(nextIndex)) {
+            if (running) {
+                // Поток сам подхватит новый трек.
+                MicroPrimeNative.play()
+            }
+        }
+    }
+
+    /** Предыдущий трек. */
+    fun previous() {
+        if (trackCount <= 0) return
+        val prevIndex = if (currentIndex - 1 < 0) trackCount - 1 else currentIndex - 1
+        if (load(prevIndex)) {
+            if (running) {
+                MicroPrimeNative.play()
+            }
+        }
+    }
+
+    /** Перемотка. */
+    fun seekTo(seconds: Float) {
+        MicroPrimeNative.seekSeconds(seconds)
+    }
+
+    fun positionMs(): Int = MicroPrimeNative.positionMs()
+
+    fun durationMs(): Int = MicroPrimeNative.durationMs()
+
+    fun setVolumePercent(percent: Int) {
+        MicroPrimeNative.setVolumePercent(percent)
+    }
+
+    fun volumePercent(): Int = MicroPrimeNative.getVolumePercent()
+
+    fun setBassBoost(enabled: Boolean, strength: Int) {
+        MicroPrimeNative.setBassBoost(enabled, strength)
+    }
+
+    fun isBassEnabled(): Boolean = MicroPrimeNative.isBassEnabled()
+
+    /** Главный цикл: читает PCM из Rust и пишет в AudioTrack. */
+    private fun renderLoop() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+
+        while (running) {
+            // AudioTrack может быть пересоздан (смена режима, следующий трек) —
+            // поэтому берём его каждый раз, а не захватываем один раз.
+            val t = track
+
+            if (t == null || t.state != AudioTrack.STATE_INITIALIZED) {
+                try {
+                    Thread.sleep(50)
+                } catch (e: InterruptedException) {
+                    break
+                }
+                continue
+            }
+
+            if (!playingStarted) {
+                try {
+                    t.play()
+                    playingStarted = true
+                } catch (t2: Throwable) {
+                    running = false
+                    return
+                }
+            }
+
+            val pcm = MicroPrimeNative.readPcm(FRAMES_PER_CHUNK)
+            if (pcm.isEmpty()) {
+                // Трек закончился — переходим к следующему.
+                next()
+                // Даём новому треку время на подготовку.
+                Thread.sleep(80)
+                continue
+            }
+
+            try {
+                t.write(pcm, 0, pcm.size)
+            } catch (t2: Throwable) {
+                // Трек был пересоздан — перезапустим запись.
+                playingStarted = false
+                Thread.sleep(30)
+            }
+        }
+
+        try {
+            track?.pause()
+        } catch (t3: Throwable) {
+            // Игнорируем.
+        }
+        playingStarted = false
+    }
+
+    private fun releaseTrack() {
+        playingStarted = false
+        // Сначала отпускаем ссылку — render-поток увидит null и не будет писать
+        // в освобождаемый трек. Даём текущей записи завершиться.
+        val old = track
+        track = null
+        if (old == null) return
+        try {
+            Thread.sleep(120)
+        } catch (t: Throwable) {
+            // Игнорируем.
+        }
+        try {
+            old.stop()
+        } catch (t: Throwable) {
+            // Игнорируем.
+        }
+        try {
+            old.release()
+        } catch (t: Throwable) {
+            // Игнорируем.
+        }
+    }
+
+    fun release() {
+        pause()
+        releaseTrack()
+    }
+}

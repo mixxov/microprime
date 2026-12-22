@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <!-- Monochrome layer: single-color silhouette for themed icons -->
+  <g fill="#000000">
+    <path d="M38 47 q -9 7 0 14 z"/>
+    <path d="M33.5 39 q -17 17 0 30 z"/>
+    <path d="M29 31 q -25 25 0 46 z"/>
+    <path d="M41 43 h30 a7 7 0 0 1 7 7 v8 a7 7 0 0 1 -7 7 h-30 a7 7 0 0 1 -7 -7 v-8 a7 7 0 0 1 7 -7 z"/>
+    <circle cx="83" cy="54" r="12"/>
+  </g>
+</svg>
