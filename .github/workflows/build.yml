@@ -30,12 +30,21 @@ jobs:
         uses: gradle/actions/setup-gradle@v4.4.2
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK packages
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.2.12479018"
+          # На образе runner'а Android SDK уже установлен — добавляем
+          # cmdline-tools в PATH, чтобы был доступен sdkmanager.
+          for DIR in "$ANDROID_HOME"/cmdline-tools/*/bin; do
+            if [ -d "$DIR" ]; then
+              echo "$DIR" >> "$GITHUB_PATH"
+            fi
+          done
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Accept SDK licenses and install packages
+        run: |
           yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
