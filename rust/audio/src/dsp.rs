@@ -95,7 +95,9 @@ impl Peak {
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
+            - self.a1 * self.y1
+            - self.a2 * self.y2;
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -158,7 +160,9 @@ impl LowShelf {
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
+            - self.a1 * self.y1
+            - self.a2 * self.y2;
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -220,7 +224,9 @@ impl HighShelf {
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
+            - self.a1 * self.y1
+            - self.a2 * self.y2;
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -263,10 +269,9 @@ pub fn to_stereo(input: &[f32], src_channels: usize) -> Vec<f32> {
     if src_channels == 1 {
         let frames = input.len();
         let mut out = Vec::with_capacity(frames * 2);
-        for i in 0..frames {
-            let v = input[i];
-            out.push(v);
-            out.push(v);
+        for v in input {
+            out.push(*v);
+            out.push(*v);
         }
         return out;
     }
@@ -375,8 +380,9 @@ impl Dsp {
         self.eq_low = LowShelf::new(self.eq_low_db, 250.0, self.sample_rate);
         self.eq_mid = Peak::new(self.eq_mid_db, 1500.0, 0.9, self.sample_rate);
         self.eq_high = HighShelf::new(self.eq_high_db, TREBLE_SHELF_HZ, self.sample_rate);
-        self.eq_active =
-            self.eq_low_db.abs() > 0.05 || self.eq_mid_db.abs() > 0.05 || self.eq_high_db.abs() > 0.05;
+        self.eq_active = self.eq_low_db.abs() > 0.05
+            || self.eq_mid_db.abs() > 0.05
+            || self.eq_high_db.abs() > 0.05;
         self.eq_low.reset();
         self.eq_mid.reset();
         self.eq_high.reset();
@@ -440,7 +446,9 @@ impl Dsp {
         // 2) 3-полосный EQ.
         if self.eq_active {
             for s in buf.iter_mut() {
-                *s = self.eq_high.process(self.eq_mid.process(self.eq_low.process(*s)));
+                *s = self
+                    .eq_high
+                    .process(self.eq_mid.process(self.eq_low.process(*s)));
             }
         }
 
@@ -614,7 +622,10 @@ mod tests {
         d.set_eq(0.0, 10.0, 0.0);
         d.process_buffer(&mut b);
 
-        assert!(rms(&b) > rms(&a) * 1.3, "EQ-середина должна поднять середину");
+        assert!(
+            rms(&b) > rms(&a) * 1.3,
+            "EQ-середина должна поднять середину"
+        );
     }
 
     #[test]

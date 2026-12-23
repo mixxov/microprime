@@ -12,6 +12,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Использует [UsageStatsManager] — это единственный штатный способ узнать
  * текущее foreground-приложение (нужно разрешение «Данные об использовании»).
+ *
+ * ## Как это работает
+ *
+ * Система шлёт события `ACTIVITY_RESUMED` (activity вышла на экран) и
+ * `ACTIVITY_PAUSED` / `ACTIVITY_STOPPED` (activity ушла в фон). Чтобы найти
+ * текущее приложение, нужно пройти события **с конца**, поддерживая стек
+ * «живых» пакетов:
+ *
+ *  * `PAUSED/STOPPED` — пакет ушёл в фон, убираем его из стека;
+ *  * `RESUMED` — пакет вышел на экран. Если он уже есть в стеке, значит
+ *    мы вернулись в то же приложение (например, открыли диалог) — это оно.
+ *
+ * Если шаг «пакет уже в стеке» не сработал, берём самого верхнего из стека.
  */
 class AppWatcher(
     private val context: Context,
@@ -22,6 +35,9 @@ class AppWatcher(
 
     @Volatile
     private var lastPackage: String? = null
+
+    /** Пакет MicroPrime — его игнорируем, чтобы окно не прятало само себя. */
+    private val ownPackage: String = context.packageName
 
     private val pollTask = object : Runnable {
         override fun run() {
@@ -45,69 +61,84 @@ class AppWatcher(
         handler.removeCallbacks(pollTask)
     }
 
-    /** Возвращает packageName текущего foreground-приложения. */
+    /**
+     * Возвращает packageName текущего foreground-приложения.
+     *
+     * Если определить не удалось — возвращает последнее известное значение
+     * (окно не должно дёргаться туда-сюда из-за одного сбоя опроса).
+     */
     private fun queryForegroundPackage(): String? {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return null
+            ?: return lastPackage
 
         val now = System.currentTimeMillis()
-        val begin = now - 10_000
+        val begin = now - QUERY_WINDOW_MS
 
         val events = try {
             usm.queryEvents(begin, now)
         } catch (t: Throwable) {
-            return null
+            return lastPackage
         }
 
-        // Кто последний ушёл на передний план и ещё не ушёл в фон.
-        val resumed = HashMap<String, Long>()
-        val stopped = HashMap<String, Long>()
-
+        // Собираем события и сортируем по времени.
+        val list = ArrayList<Event>(32)
         val event = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED,
+        try {
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (pkg == ownPackage) continue
+                list.add(Event(event.timeStamp, event.eventType, pkg))
+            }
+        } catch (t: Throwable) {
+            return lastPackage
+        }
+
+        if (list.isEmpty()) return lastPackage
+
+        list.sortBy { it.time }
+
+        // Проходим с конца, поддерживая стек живых пакетов.
+        val live = ArrayList<String>(4)
+        var found: String? = null
+
+        for (i in list.indices.reversed()) {
+            val e = list[i]
+            when (e.type) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (live.contains(e.pkg)) {
+                        // Вернулись в уже «живое» приложение — оно и есть текущее.
+                        found = e.pkg
+                        break
+                    }
+                    live.add(e.pkg)
+                }
                 UsageEvents.Event.ACTIVITY_PAUSED,
                 UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    val pkg = event.packageName ?: continue
-                    val at = event.timeStamp
-                    when (event.eventType) {
-                        UsageEvents.Event.ACTIVITY_RESUMED -> resumed[pkg] = at
-                        else -> stopped[pkg] = at
-                    }
+                    live.remove(e.pkg)
                 }
             }
         }
 
-        if (resumed.isEmpty()) return null
-
-        // Из кандидатов (те, кто был на переднем плане) выбираем того,
-        // у кого момент «ухода в фон» старше момента «выхода на передний план».
-        var best: String? = null
-        var bestAt = Long.MIN_VALUE
-        for ((pkg, at) in resumed) {
-            val gone = stopped[pkg] ?: continue
-            if (gone > at && gone > bestAt) {
-                bestAt = gone
-                best = pkg
-            }
+        // Не нашли однозначного кандидата — берём верхушку стека.
+        if (found == null && live.isNotEmpty()) {
+            found = live.last()
         }
 
-        // Если никто не ушёл в фон — берём самого последнего из RESUMED.
-        if (best == null) {
-            for ((pkg, at) in resumed) {
-                if (at > bestAt) {
-                    bestAt = at
-                    best = pkg
-                }
-            }
-        }
-
-        return best
+        return found ?: lastPackage
     }
 
+    /** Событие использования. */
+    private data class Event(
+        val time: Long,
+        val type: Int,
+        val pkg: String,
+    )
+
     companion object {
-        private const val POLL_INTERVAL_MS = 700L
+        private const val POLL_INTERVAL_MS = 600L
+
+        /** Окно опроса событий: 5 секунд достаточно. */
+        private const val QUERY_WINDOW_MS = 5_000L
     }
 }

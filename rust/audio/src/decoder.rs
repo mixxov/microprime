@@ -77,10 +77,7 @@ fn detect_format(path: &Path) -> Option<&'static str> {
 }
 
 /// Читает строковые метаданные из контейнера.
-fn read_metadata(
-    probed: &mut symphonia::core::probe::ProbeResult,
-    meta: &mut TrackMeta,
-) {
+fn read_metadata(probed: &mut symphonia::core::probe::ProbeResult, meta: &mut TrackMeta) {
     let Some(mut tagged) = probed.metadata.get() else {
         return;
     };
@@ -101,22 +98,11 @@ fn read_metadata(
         if value.is_empty() {
             continue;
         }
+        // Заполняем только пустые поля: первый тег выигрывает.
         match std_key {
-            StandardTagKey::TrackTitle => {
-                if meta.title.is_empty() {
-                    meta.title = value;
-                }
-            }
-            StandardTagKey::Artist => {
-                if meta.artist.is_empty() {
-                    meta.artist = value;
-                }
-            }
-            StandardTagKey::Album => {
-                if meta.album.is_empty() {
-                    meta.album = value;
-                }
-            }
+            StandardTagKey::TrackTitle if meta.title.is_empty() => meta.title = value,
+            StandardTagKey::Artist if meta.artist.is_empty() => meta.artist = value,
+            StandardTagKey::Album if meta.album.is_empty() => meta.album = value,
             _ => {}
         }
     }
@@ -188,10 +174,8 @@ impl StreamingDecoder {
             }
         }
 
-        let decoder = symphonia::default::get_codecs().make(
-            &track.codec_params,
-            &DecoderOptions::default(),
-        )?;
+        let decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())?;
 
         // Исходные параметры: частота и число каналов.
         let params = decoder.codec_params();
@@ -232,7 +216,7 @@ impl StreamingDecoder {
             return true;
         }
 
-        let time = Time::new(seconds.max(0.0) as u64, (seconds.fract() * 1e9) as f64);
+        let time = Time::new(seconds.max(0.0) as u64, seconds.fract() * 1e9);
         let target = SeekTo::Time {
             time,
             track_id: Some(self.track_id),
@@ -294,11 +278,23 @@ impl StreamingDecoder {
             if self.sample_buf.is_none() {
                 self.src_channels = spec.channels.count();
                 self.sample_rate = spec.rate;
-                let duration = decoded.capacity() as u64;
+                // Буфер с запасом: следующий пакет может оказаться больше
+                // первого (у разных кодеков длины пакетов отличаются).
+                let duration = (decoded.capacity() as u64).max(8192);
                 self.sample_buf = Some(SampleBuffer::<f32>::new(duration, spec));
             }
 
-            let sb = self.sample_buf.as_mut().unwrap();
+            let mut sb = self.sample_buf.as_mut().unwrap();
+
+            // `copy_interleaved_typed` внутри делает assert на вместимость.
+            // Если пакет неожиданно большой — пересоздаём буфер и пробуем снова,
+            // иначе приложение упадёт с паникой.
+            let needed = decoded.frames() * spec.channels.count();
+            if needed > sb.capacity() {
+                self.sample_buf = Some(SampleBuffer::<f32>::new(needed.max(8192) as u64, spec));
+                sb = self.sample_buf.as_mut().unwrap();
+            }
+
             sb.copy_interleaved_ref(decoded);
 
             // samples() содержит только записанные данные (n_written).
@@ -309,10 +305,21 @@ impl StreamingDecoder {
             }
 
             // Конвертируем в стерео.
-            let mut stereo = to_stereo(&interleaved[..frames * self.src_channels], self.src_channels);
-
-            // Режем по максимуму — не нужно отдавать больше, чем просят.
+            // Для 2-канального источника копируем напрямую, без промежуточного
+            // Vec — это горячий путь, аллокации здесь дороги.
             let max_samples = max_frames * 2;
+            let limit_frames = frames.min(max_frames);
+
+            if self.src_channels == 2 {
+                // Уже стерео — просто копируем нужный кусок.
+                let out = &interleaved[..limit_frames * 2];
+                return Ok(out.to_vec());
+            }
+
+            let mut stereo = to_stereo(
+                &interleaved[..frames * self.src_channels],
+                self.src_channels,
+            );
             if stereo.len() > max_samples {
                 stereo.truncate(max_samples - (max_samples % 2));
             }

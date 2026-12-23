@@ -122,9 +122,16 @@ class MicMonitor(private val context: Context) {
 
         thread = Thread({
             val buf = ShortArray(FRAMES)
+            var errorCount = 0
             while (running.get()) {
-                val read = rec.read(buf, 0, FRAMES)
+                val read = try {
+                    rec.read(buf, 0, FRAMES)
+                } catch (t: Throwable) {
+                    -1
+                }
+
                 if (read > 0) {
+                    errorCount = 0
                     val input = buf.copyOf(read)
                     // Обработка в Rust: гейн + басбуст + лимитер.
                     val processed = if (coreReady) {
@@ -133,6 +140,19 @@ class MicMonitor(private val context: Context) {
                         input
                     }
                     MonitorOutput.play(processed)
+                } else if (read < 0) {
+                    // Ошибка чтения (микрофон занят другим приложением).
+                    // Несколько ошибок подряд — прекращаем мониторинг,
+                    // иначе получим бесконечный цикл логов.
+                    errorCount++
+                    if (errorCount >= 5) {
+                        break
+                    }
+                    try {
+                        Thread.sleep(50)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
                 }
             }
         }, "MicroPrime-Mic").apply {

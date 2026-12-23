@@ -85,12 +85,7 @@ impl Limiter {
             } else {
                 self.gain += RELEASE * (target - self.gain);
             }
-            if self.gain > 1.0 {
-                self.gain = 1.0;
-            }
-            if self.gain < MIN_GAIN_STEP {
-                self.gain = MIN_GAIN_STEP;
-            }
+            self.gain = self.gain.clamp(MIN_GAIN_STEP, 1.0);
 
             // Применяем gain к текущему сэмплу (тот, что вышел из очереди).
             let out_l = buf[i * 2] * self.gain;
@@ -146,7 +141,11 @@ mod tests {
         // Хвост буфера (после пика) должен быть заметно тише.
         let tail = &buf[1600..];
         let tail_max = tail.iter().fold(0f32, |m, s| m.max(s.abs()));
-        assert!(tail_max < 2.5, "лимитер должен срезать пик, got {}", tail_max);
+        assert!(
+            tail_max < 2.5,
+            "лимитер должен срезать пик, got {}",
+            tail_max
+        );
     }
 
     #[test]

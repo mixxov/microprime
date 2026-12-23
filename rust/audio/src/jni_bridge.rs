@@ -3,7 +3,7 @@
 //! Kotlin вызывает статические методы класса
 //! `com.microprime.app.rust.MicroPrimeNative`.
 
-use jni::objects::{JClass, JObjectArray, JString, JShortArray};
+use jni::objects::{JClass, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jint, jshortArray};
 use jni::JNIEnv;
 
@@ -233,7 +233,7 @@ pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_nativeVersi
     _class: JClass,
 ) -> jni::sys::jstring {
     let version = env
-        .new_string("microprime-core 1.0.0 (rust)")
+        .new_string("microprime-core 1.1.0 (rust)")
         .unwrap_or_else(|_| env.new_string("").expect("jstring"));
     version.into_raw()
 }

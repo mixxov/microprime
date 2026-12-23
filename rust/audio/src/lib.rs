@@ -9,7 +9,7 @@
 //!
 //! ## Архитектура: два потока
 //!
-//! ```
+//! ```text
 //!   [поток декодирования]                [поток аудио (Kotlin)]
 //!   файл -> symphonia -> ресемплер
 //!            -> кольцевой буфер (12 с)  -> read_pcm() -> DSP -> AudioTrack
@@ -59,12 +59,12 @@ const MAX_READ_WAIT: Duration = Duration::from_millis(500);
 ///
 /// Порядок совпадает с `AudioPlayer.EQ_PRESETS` в Kotlin.
 pub const EQ_PRESETS: [(i32, i32, i32); 6] = [
-    (0, 0, 0),    // Плоский
-    (80, -20, 20),  // Бас
-    (-30, 70, 40),  // Вокал
-    (-20, 10, 90),  // Воздух
-    (60, 20, 50),   // Рок
-    (40, 30, -50),  // Ночь
+    (0, 0, 0),     // Плоский
+    (80, -20, 20), // Бас
+    (-30, 70, 40), // Вокал
+    (-20, 10, 90), // Воздух
+    (60, 20, 50),  // Рок
+    (40, 30, -50), // Ночь
 ];
 
 /// Возвращает пресет по индексу.
@@ -159,9 +159,9 @@ impl PlayerInner {
         }
         let frames_in = samples.len() / 2;
         let n = frames_in.min(free);
-        for i in 0..n * 2 {
+        for (i, s) in samples.iter().take(n * 2).enumerate() {
             let idx = (self.write_pos + i) % self.ring.len();
-            self.ring[idx] = samples[i];
+            self.ring[idx] = *s;
         }
         self.write_pos = (self.write_pos + n * 2) % self.ring.len();
         self.available += n;
@@ -249,7 +249,8 @@ impl Player {
 
     pub fn set_bass_boost(&self, enabled: bool, strength: i32) {
         self.bass_enabled.store(enabled, Ordering::Relaxed);
-        self.bass_strength.store(strength.clamp(0, 100), Ordering::Relaxed);
+        self.bass_strength
+            .store(strength.clamp(0, 100), Ordering::Relaxed);
         if let Ok(mut inner) = self.shared.inner.lock() {
             inner.dsp.set_bass_boost(enabled, strength);
         }
@@ -266,11 +267,16 @@ impl Player {
 
     /// 3-полосный EQ: значения в десятых долях дБ (-120..120).
     pub fn set_eq(&self, low: i32, mid: i32, high: i32) {
-        self.eq_low_db.store(low.clamp(-120, 120), Ordering::Relaxed);
-        self.eq_mid_db.store(mid.clamp(-120, 120), Ordering::Relaxed);
-        self.eq_high_db.store(high.clamp(-120, 120), Ordering::Relaxed);
+        self.eq_low_db
+            .store(low.clamp(-120, 120), Ordering::Relaxed);
+        self.eq_mid_db
+            .store(mid.clamp(-120, 120), Ordering::Relaxed);
+        self.eq_high_db
+            .store(high.clamp(-120, 120), Ordering::Relaxed);
         if let Ok(mut inner) = self.shared.inner.lock() {
-            inner.dsp.set_eq(low as f32 / 10.0, mid as f32 / 10.0, high as f32 / 10.0);
+            inner
+                .dsp
+                .set_eq(low as f32 / 10.0, mid as f32 / 10.0, high as f32 / 10.0);
         }
     }
 
@@ -300,7 +306,8 @@ impl Player {
 
     /// Размах стерео: 0..200 (в процентах от 100% = исходный).
     pub fn set_stereo_width(&self, width: i32) {
-        self.stereo_width.store(width.clamp(0, 200), Ordering::Relaxed);
+        self.stereo_width
+            .store(width.clamp(0, 200), Ordering::Relaxed);
         if let Ok(mut inner) = self.shared.inner.lock() {
             inner.dsp.set_stereo_width(width as f32 / 100.0);
         }
@@ -344,7 +351,8 @@ impl Player {
             m.album = meta.album;
             m.duration_ms = meta.duration_ms;
         }
-        self.duration.store(meta.duration_ms.max(0), Ordering::Relaxed);
+        self.duration
+            .store(meta.duration_ms.max(0), Ordering::Relaxed);
 
         self.start_worker(dec, src_rate);
         self.current.store(index, Ordering::Relaxed);
@@ -376,7 +384,9 @@ impl Player {
                 self.eq_mid_db() as f32 / 10.0,
                 self.eq_high_db() as f32 / 10.0,
             );
-            inner.dsp.set_stereo_width(self.stereo_width() as f32 / 100.0);
+            inner
+                .dsp
+                .set_stereo_width(self.stereo_width() as f32 / 100.0);
             inner.generation
         };
 
@@ -522,11 +532,7 @@ impl Player {
             // Формат не умеет seek — перечитываем с начала и пропускаем.
             let target_frames = (target * OUTPUT_SAMPLE_RATE as f64) as u64;
             let mut skipped_src = 0u64;
-            loop {
-                let chunk = match dec.next_chunk(CHUNK_FRAMES) {
-                    Ok(c) => c,
-                    Err(_) => break,
-                };
+            while let Ok(chunk) = dec.next_chunk(CHUNK_FRAMES) {
                 if chunk.is_empty() {
                     break;
                 }
@@ -548,7 +554,8 @@ impl Player {
             };
             inner.position_base_ms = (target * 1000.0) as i32;
         }
-        self.position.store((target * 1000.0) as i32, Ordering::Relaxed);
+        self.position
+            .store((target * 1000.0) as i32, Ordering::Relaxed);
     }
 
     /// Обрабатывает PCM с микрофона: применяет гейн + басбуст.
@@ -629,7 +636,10 @@ fn decode_worker(
                 Err(_) => return,
             };
             while inner.free_frames() < needed && !stop.load(Ordering::Relaxed) {
-                let guard = match shared.signal.wait_timeout(inner, Duration::from_millis(100)) {
+                let guard = match shared
+                    .signal
+                    .wait_timeout(inner, Duration::from_millis(100))
+                {
                     Ok((g, _)) => g,
                     Err(e) => {
                         inner = e.into_inner().0;
@@ -773,11 +783,15 @@ mod tests {
 
     // --- Интеграционные тесты с настоящим аудиофайлом ---
 
-    /// Пишет WAV-файл с синусоидой (44.1 кГц, стерео, 16 бит).
+    /// Пишет WAV-файл с синусоидой (44.1 кГц, 16 бит).
     fn write_test_wav(path: &std::path::Path, seconds: f32) {
+        write_test_wav_channels(path, seconds, 2);
+    }
+
+    /// Пишет WAV-файл с синусоидой заданным числом каналов.
+    fn write_test_wav_channels(path: &std::path::Path, seconds: f32, channels: u16) {
         let sample_rate = 44_100u32;
         let total = (sample_rate as f32 * seconds) as u32;
-        let channels = 2u16;
         let bits = 16u16;
         let block_align = channels * bits / 8;
         let data_bytes = total * block_align as u32;
@@ -786,8 +800,9 @@ mod tests {
         for i in 0..total {
             let v = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sample_rate as f32).sin();
             let s = (v * 20000.0) as i16;
-            data.extend_from_slice(&s.to_le_bytes());
-            data.extend_from_slice(&s.to_le_bytes());
+            for _ in 0..channels {
+                data.extend_from_slice(&s.to_le_bytes());
+            }
         }
 
         let mut wav = Vec::new();
@@ -872,6 +887,34 @@ mod tests {
         let p = Player::new();
         assert!(!p.set_eq_preset(-1));
         assert!(!p.set_eq_preset(999));
+    }
+
+    #[test]
+    fn mono_file_is_upmixed_to_stereo() {
+        let path = std::env::temp_dir().join("mp_mono_test.wav");
+        write_test_wav_channels(&path, 1.0, 1);
+
+        let p = Player::new();
+        p.set_playlist(vec![path.to_string_lossy().to_string()]);
+        assert!(p.load_track(0).is_ok(), "моно-трек должен загрузиться");
+
+        let block = p.read_pcm(2048);
+        assert!(!block.is_empty(), "моно должен превратиться в стерео");
+        assert_eq!(block.len() % 2, 0, "размер блока должен быть чётным");
+
+        // В моно-файле оба канала одинаковые.
+        let mut identical = true;
+        let mut i = 0;
+        while i + 1 < block.len() {
+            if block[i] != block[i + 1] {
+                identical = false;
+                break;
+            }
+            i += 2;
+        }
+        assert!(identical, "моно должен быть развёрнут в одинаковые каналы");
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

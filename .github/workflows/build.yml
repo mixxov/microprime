@@ -117,6 +117,16 @@ jobs:
             exit 1
           fi
 
+      - name: Check Rust formatting
+        working-directory: rust/audio
+        run: cargo fmt --all -- --check
+
+      - name: Run Rust linter
+        working-directory: rust/audio
+        run: |
+          rustup component add clippy
+          cargo clippy --all-targets -- -D warnings
+
       - name: Run Rust unit tests
         working-directory: rust/audio
         run: cargo test --release
@@ -160,11 +170,14 @@ jobs:
             ## MicroPrime ${{ github.ref_name }}
 
             Плавающий плеер для Android:
-            - громкость **1–300%** с мягким лимитером
-            - **басбуст** (biquad low-shelf, 0–12 дБ)
+            - громкость **1–500%** с компрессором и лимитером с look-ahead
+            - **басбуст** (biquad low-shelf, 0–18 дБ)
+            - **3-полосный эквалайзер** + 6 пресетов
+            - **ширина стерео** 0–200%
             - **саундпад** — музыку слышно собеседнику в звонке
             - **мониторинг микрофона** — слышать себя как другие
             - автопоказ плавающего окна над выбранными приложениями
+            - потоковое декодирование: память не растёт с длиной трека
 
             ### Установка
             1. Скачайте `app-debug.apk` из этого релиза

@@ -33,7 +33,11 @@ fn build_filter(in_rate: u32, out_rate: u32) -> Vec<f32> {
     let len = 2 * TAPS;
     let ratio = out_rate as f64 / in_rate as f64;
     // Если повышаем частоту — срез по частоте источника не нужен (fc = 0.5).
-    let fc = if ratio <= 1.0 { ratio as f32 * 0.5 } else { 0.5 };
+    let fc = if ratio <= 1.0 {
+        ratio as f32 * 0.5
+    } else {
+        0.5
+    };
 
     let mut table = vec![0f32; PHASES * len];
     for p in 0..PHASES {
