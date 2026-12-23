@@ -95,6 +95,23 @@ class AudioPlayer {
     var repeat: Boolean = true
         private set
 
+    /**
+     * Перемешивание: треки играют в случайном порядке.
+     *
+     * Порядок хранится в [shuffleOrder] — это перестановка индексов
+     * плейлиста. Каждый трек проигрывается ровно один раз за круг, потом
+     * порядок пересоздаётся.
+     */
+    @Volatile
+    var shuffle: Boolean = false
+        private set
+
+    /** Перестановка индексов плейлиста для режима перемешивания. */
+    private var shuffleOrder: List<Int> = emptyList()
+
+    /** Позиция в [shuffleOrder]. */
+    private var shufflePos: Int = 0
+
     init {
         coreReady = MicroPrimeNative.init()
     }
@@ -107,6 +124,14 @@ class AudioPlayer {
 
     /** Вызывается при изменении громкости/баса/режима — чтобы сохранить в Prefs. */
     var onSettingsChanged: (() -> Unit)? = null
+
+    /**
+     * Вызывается при смене режима звука (саундпад / обычный).
+     *
+     * Нужен, чтобы сервис мог поднять или вернуть системную громкость:
+     * в саундпад-режиме Android ограничивает голосовой поток.
+     */
+    var onModeChanged: ((Int) -> Unit)? = null
 
     /** Громкость в процентах, заданная пользователем (1..500). */
     @Volatile
@@ -128,6 +153,76 @@ class AudioPlayer {
         }
         MicroPrimeNative.setPlaylist(paths.toTypedArray())
         trackCount = paths.size
+        rebuildShuffleOrder()
+    }
+
+    /**
+     * Пересоздаёт случайный порядок треков.
+     *
+     * Каждый индекс попадает в перестановку ровно один раз — значит, за
+     * круг каждый трек прозвучит ровно один раз, а не «может повториться».
+     */
+    private fun rebuildShuffleOrder() {
+        val order = (0 until trackCount).toMutableList()
+        // Перемешиваем Фишером-Йетсом — равномерное распределение.
+        for (i in order.size - 1 downTo 1) {
+            val j = (0..i).random()
+            val tmp = order[i]
+            order[i] = order[j]
+            order[j] = tmp
+        }
+        shuffleOrder = order
+        shufflePos = 0
+    }
+
+    /**
+     * Следующий индекс в порядке воспроизведения.
+     *
+     * Без перемешивания — простой цикл. С перемешиванием — по
+     * [shuffleOrder], с пересозданием порядка на новом круге.
+     */
+    private fun nextIndexInOrder(from: Int): Int {
+        if (trackCount <= 0) return -1
+        if (!shuffle) {
+            return if (from + 1 >= trackCount) 0 else from + 1
+        }
+
+        if (shuffleOrder.size != trackCount) {
+            rebuildShuffleOrder()
+        }
+        if (shuffleOrder.isEmpty()) return 0
+
+        // Ищем текущий трек в порядке.
+        var pos = shuffleOrder.indexOf(from)
+        if (pos < 0) pos = 0
+        pos = (pos + 1) % shuffleOrder.size
+
+        // Круг закончился — перемешиваем заново.
+        if (pos == 0 && shufflePos != 0) {
+            rebuildShuffleOrder()
+            pos = 0
+        }
+        shufflePos = pos
+        return shuffleOrder[pos]
+    }
+
+    /** Предыдущий индекс в порядке воспроизведения. */
+    private fun prevIndexInOrder(from: Int): Int {
+        if (trackCount <= 0) return -1
+        if (!shuffle) {
+            return if (from - 1 < 0) trackCount - 1 else from - 1
+        }
+
+        if (shuffleOrder.size != trackCount) {
+            rebuildShuffleOrder()
+        }
+        if (shuffleOrder.isEmpty()) return 0
+
+        var pos = shuffleOrder.indexOf(from)
+        if (pos < 0) pos = 0
+        pos = (pos - 1 + shuffleOrder.size) % shuffleOrder.size
+        shufflePos = pos
+        return shuffleOrder[pos]
     }
 
     /** Загружает трек по индексу. Возвращает true при успехе. */
@@ -213,6 +308,8 @@ class AudioPlayer {
         if (currentIndex >= 0) {
             buildTrack()
         }
+        onModeChanged?.invoke(newMode)
+        onSettingsChanged?.invoke()
     }
 
     /** Запускает воспроизведение в фоновом потоке. */
@@ -253,7 +350,8 @@ class AudioPlayer {
     /** Следующий трек. */
     fun next() {
         if (trackCount <= 0) return
-        val nextIndex = if (currentIndex + 1 >= trackCount) 0 else currentIndex + 1
+        val nextIndex = nextIndexInOrder(currentIndex)
+        if (nextIndex < 0) return
         if (load(nextIndex)) {
             if (running && coreReady) {
                 // Поток сам подхватит новый трек.
@@ -266,7 +364,8 @@ class AudioPlayer {
     /** Предыдущий трек. */
     fun previous() {
         if (trackCount <= 0) return
-        val prevIndex = if (currentIndex - 1 < 0) trackCount - 1 else currentIndex - 1
+        val prevIndex = prevIndexInOrder(currentIndex)
+        if (prevIndex < 0) return
         if (load(prevIndex)) {
             if (running && coreReady) {
                 MicroPrimeNative.play()
@@ -279,6 +378,16 @@ class AudioPlayer {
     fun setRepeat(enabled: Boolean) {
         repeat = enabled
     }
+
+    /** Включает/выключает перемешивание. */
+    fun setShuffle(enabled: Boolean) {
+        shuffle = enabled
+        if (enabled) {
+            rebuildShuffleOrder()
+        }
+    }
+
+    fun isShuffleEnabled(): Boolean = shuffle
 
     fun isRepeatEnabled(): Boolean = repeat
 

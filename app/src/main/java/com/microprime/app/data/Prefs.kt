@@ -33,6 +33,9 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
         const val KEY_STEREO_WIDTH = "stereo_width"
         const val KEY_WINDOW_X = "window_x"
         const val KEY_WINDOW_Y = "window_y"
+        const val KEY_SOUNDPAD_MODE = "soundpad_mode"
+        const val KEY_SHUFFLE = "shuffle"
+        const val KEY_REPEAT = "repeat"
 
         @Volatile
         private var instance: Prefs? = null
@@ -123,6 +126,27 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
     var windowY: Int
         get() = prefs.getInt(KEY_WINDOW_Y, -1)
         set(value) = prefs.edit().putInt(KEY_WINDOW_Y, value).apply()
+
+    // --- Режим звука ---
+
+    /**
+     * Саундпад-режим (звук уходит в микрофон) включён?
+     *
+     * По умолчанию включён — это основной сценарий приложения.
+     */
+    var soundpadMode: Boolean
+        get() = prefs.getBoolean(KEY_SOUNDPAD_MODE, true)
+        set(value) = prefs.edit().putBoolean(KEY_SOUNDPAD_MODE, value).apply()
+
+    /** Перемешивание плейлиста. */
+    var shuffle: Boolean
+        get() = prefs.getBoolean(KEY_SHUFFLE, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHUFFLE, value).apply()
+
+    /** Бесконечное воспроизведение. */
+    var repeat: Boolean
+        get() = prefs.getBoolean(KEY_REPEAT, true)
+        set(value) = prefs.edit().putBoolean(KEY_REPEAT, value).apply()
 
     // --- Онбординг ---
 

@@ -91,6 +91,7 @@ class PlayerView(
         private const val ZONE_EQ_HIGH_SLIDER = 23
         private const val ZONE_SETTINGS = 24
         private const val ZONE_VOL_PRESET = 25
+        private const val ZONE_SHUFFLE = 26
 
         /** Быстрые пресеты громкости (в процентах). */
         private val VOL_PRESETS = intArrayOf(100, 200, 300, 500)
@@ -156,6 +157,7 @@ class PlayerView(
     private var monitorEnabled = false
     private var soundpadMode = true
     private var repeatEnabled = true
+    private var shuffleEnabled = false
     private var progress = 0f
     private var durationMs = 0
     private var positionMs = 0
@@ -174,6 +176,7 @@ class PlayerView(
     private var soundRect = RectF()
     private var monitorRect = RectF()
     private var repeatRect = RectF()
+    private var shuffleRect = RectF()
     private var headerRect = RectF()
     private var progressRect = RectF()
     private var tabPlayerRect = RectF()
@@ -437,31 +440,39 @@ class PlayerView(
         bassSliderRect = RectF(pad, bassSliderY - dp(9f), w - pad, bassSliderY + dp(9f))
         drawSlider(canvas, bassSliderRect, bassSliderY, bassStrength / 100f)
 
-        // --- Тумблеры ---
-        val toggleCy = dp(258f)
-        val toggleH = dp(30f)
+        // --- Тумблеры (2×2) ---
+        // Четыре переключателя: Саунд, Мик, Повтор, Микс.
+        // Раскладываем в две строки по два — в одну строку не влезает,
+        // а места под пресеты громкости нужно.
+        val toggleH = dp(28f)
         val toggleGap = dp(6f)
-        val cell = (w - pad * 2 - toggleGap * 2) / 3f
-        soundRect = RectF(pad, toggleCy - toggleH / 2f, pad + cell, toggleCy + toggleH / 2f)
+        val cell = (w - pad * 2 - toggleGap) / 2f
+
+        val row1Cy = dp(248f)
+        soundRect = RectF(pad, row1Cy - toggleH / 2f, pad + cell, row1Cy + toggleH / 2f)
         monitorRect = RectF(
-            pad + cell + toggleGap, toggleCy - toggleH / 2f,
-            pad + cell * 2 + toggleGap, toggleCy + toggleH / 2f
+            pad + cell + toggleGap, row1Cy - toggleH / 2f,
+            w - pad, row1Cy + toggleH / 2f
         )
-        repeatRect = RectF(
-            pad + cell * 2 + toggleGap * 2, toggleCy - toggleH / 2f,
-            w - pad, toggleCy + toggleH / 2f
+
+        val row2Cy = dp(280f)
+        repeatRect = RectF(pad, row2Cy - toggleH / 2f, pad + cell, row2Cy + toggleH / 2f)
+        shuffleRect = RectF(
+            pad + cell + toggleGap, row2Cy - toggleH / 2f,
+            w - pad, row2Cy + toggleH / 2f
         )
 
         drawToggle(canvas, soundRect, "Саунд", soundpadMode)
         drawToggle(canvas, monitorRect, "Мик", monitorEnabled)
         drawToggle(canvas, repeatRect, "Повтор", repeatEnabled)
+        drawToggle(canvas, shuffleRect, "Микс", shuffleEnabled)
 
         // --- Быстрые пресеты громкости ---
         // Чаще всего нужно одно из четырёх значений — не тянуть ползунок.
         val presetH = dp(24f)
         val presetGap = dp(5f)
         val presetW = (w - pad * 2 - presetGap * 3) / 4f
-        val presetTop = dp(282f)
+        val presetTop = dp(302f)
 
         VOL_PRESETS.forEachIndexed { index, value ->
             val x = pad + index * (presetW + presetGap)
@@ -931,6 +942,7 @@ class PlayerView(
         if (soundRect.contains(x, y)) return ZONE_SOUND
         if (monitorRect.contains(x, y)) return ZONE_MONITOR
         if (repeatRect.contains(x, y)) return ZONE_LOOP
+        if (shuffleRect.contains(x, y)) return ZONE_SHUFFLE
         volPresetRects.forEachIndexed { index, rect ->
             if (rect.contains(x, y)) {
                 pressedVolPreset = index
@@ -979,6 +991,11 @@ class PlayerView(
             ZONE_LOOP -> {
                 repeatEnabled = !repeatEnabled
                 player.setRepeat(repeatEnabled)
+                invalidate()
+            }
+            ZONE_SHUFFLE -> {
+                shuffleEnabled = !shuffleEnabled
+                player.setShuffle(shuffleEnabled)
                 invalidate()
             }
             ZONE_PROGRESS -> {
@@ -1128,6 +1145,7 @@ class PlayerView(
         volumePercent = player.volumePercent()
         soundpadMode = player.mode == AudioPlayer.MODE_SOUND
         repeatEnabled = player.isRepeatEnabled()
+        shuffleEnabled = player.isShuffleEnabled()
         eqLow = player.eqLow
         eqMid = player.eqMid
         eqHigh = player.eqHigh

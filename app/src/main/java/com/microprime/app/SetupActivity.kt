@@ -137,6 +137,11 @@ private fun SetupScreen(
     var eqHigh by remember { mutableStateOf(prefs.eqHigh) }
     var stereo by remember { mutableStateOf(prefs.stereoWidth) }
 
+    // --- Режим воспроизведения ---
+    var soundpad by remember { mutableStateOf(prefs.soundpadMode) }
+    var shuffle by remember { mutableStateOf(prefs.shuffle) }
+    var repeat by remember { mutableStateOf(prefs.repeat) }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -199,6 +204,9 @@ private fun SetupScreen(
                         prefs.eqMid = eqMid
                         prefs.eqHigh = eqHigh
                         prefs.stereoWidth = stereo
+                        prefs.soundpadMode = soundpad
+                        prefs.shuffle = shuffle
+                        prefs.repeat = repeat
 
                         // Применяем к живому ядру, если оно доступно.
                         if (MicroPrimeNative.isAvailable) {
@@ -256,6 +264,12 @@ private fun SetupScreen(
                     text = { Text("Звук") },
                     icon = { Icon(Icons.Filled.Tune, null) },
                 )
+                Tab(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
+                    text = { Text("Плейлист") },
+                    icon = { Icon(Icons.Filled.QueueMusic, null) },
+                )
             }
 
             when (tab) {
@@ -286,7 +300,7 @@ private fun SetupScreen(
                         }
                     },
                 )
-                else -> SoundTab(
+                2 -> SoundTab(
                     volume = volume,
                     onVolumeChange = { volume = it },
                     bass = bass,
@@ -301,6 +315,16 @@ private fun SetupScreen(
                     },
                     stereo = stereo,
                     onStereoChange = { stereo = it },
+                )
+                else -> PlaylistTab(
+                    soundpad = soundpad,
+                    onSoundpadChange = { soundpad = it },
+                    shuffle = shuffle,
+                    onShuffleChange = { shuffle = it },
+                    repeat = repeat,
+                    onRepeatChange = { repeat = it },
+                    trackCount = selectedTracks.size,
+                    appCount = selectedApps.size,
                 )
             }
         }
@@ -499,6 +523,143 @@ private fun SoundTab(
         )
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Вкладка «Плейлист» — режим воспроизведения и сводка.
+ */
+@Composable
+private fun PlaylistTab(
+    soundpad: Boolean,
+    onSoundpadChange: (Boolean) -> Unit,
+    shuffle: Boolean,
+    onShuffleChange: (Boolean) -> Unit,
+    repeat: Boolean,
+    onRepeatChange: (Boolean) -> Unit,
+    trackCount: Int,
+    appCount: Int,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        // --- Режим звука ---
+        SwitchRow(
+            icon = Icons.Filled.RecordVoiceOver,
+            title = "Режим саундпада",
+            subtitle = "Звук идёт в голосовой профиль — собеседник слышит музыку",
+            checked = soundpad,
+            onChange = onSoundpadChange,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        SwitchRow(
+            icon = Icons.Filled.Shuffle,
+            title = "Перемешать",
+            subtitle = "Треки играют в случайном порядке, каждый — ровно один раз за круг",
+            checked = shuffle,
+            onChange = onShuffleChange,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        SwitchRow(
+            icon = Icons.Filled.Repeat,
+            title = "Повтор",
+            subtitle = "После последнего трека плейлист начинается заново",
+            checked = repeat,
+            onChange = onRepeatChange,
+        )
+
+        Spacer(Modifier.height(24.dp))
+
+        // --- Сводка ---
+        SectionTitle("Состав", "")
+        InfoRow("Выбрано приложений", "$appCount")
+        InfoRow("Выбрано треков", "$trackCount")
+
+        Spacer(Modifier.height(16.dp))
+
+        Text(
+            "Подсказка: если окно не появляется над приложением, проверь " +
+                "разрешение «Данные об использовании» в настройках системы.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** Переключатель с иконкой и описанием. */
+@Composable
+private fun SwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            .clickable { onChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon, null,
+            tint = if (checked) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** Строка «параметр — значение». */
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
     }
 }
 

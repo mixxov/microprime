@@ -30,7 +30,9 @@ class FloatingWindow(
         // Ширина раскрытого окна в dp.
         private const val WIDTH_DP = 320f
         // Высота раскрытого окна в dp.
-        private const val HEIGHT_DP = 330f
+        // Должна вмещать: вкладки (48..74) + плеер до 326 dp (пресеты
+        // громкости заканчиваются на 326 dp).
+        private const val HEIGHT_DP = 348f
         // Размер свёрнутой иконки в dp.
         private const val BUBBLE_DP = 56f
     }

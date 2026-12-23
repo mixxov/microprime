@@ -42,6 +42,15 @@ class FloatingService : Service() {
      */
     private var mediaSession: MediaSessionController? = null
 
+    /**
+     * Регулятор системной громкости для саундпад-режима.
+     *
+     * Android ограничивает громкость голосового потока, поэтому без
+     * подъёма системной громкости «500% в DSP» не слышно — ядро выдаёт
+     * сигнал в 5 раз громче, но система срезает его.
+     */
+    private var systemVolume: SystemVolumeController? = null
+
     /** Была ли музыка запущена до потери фокуса (чтобы возобновить). */
     private var resumeAfterFocus = false
 
@@ -69,7 +78,19 @@ class FloatingService : Service() {
         audioPlayer.setStereoWidth(prefs.stereoWidth)
 
         // Бесконечное воспроизведение по умолчанию.
-        audioPlayer.setRepeat(true)
+        audioPlayer.setRepeat(prefs.repeat)
+        audioPlayer.setShuffle(prefs.shuffle)
+
+        // Режим звука восстанавливаем из настроек.
+        audioPlayer.setMode(
+            if (prefs.soundpadMode) AudioPlayer.MODE_SOUND else AudioPlayer.MODE_NORMAL
+        )
+
+        // Системная громкость: в саундпад-режиме поднимаем её на максимум,
+        // иначе усиление в DSP невозможно услышать.
+        systemVolume = SystemVolumeController(this).also { controller ->
+            controller.apply(audioPlayer.mode == AudioPlayer.MODE_SOUND)
+        }
 
         // Плейлист из выбранных ранее треков.
         val tracks = prefs.tracks()
@@ -86,6 +107,12 @@ class FloatingService : Service() {
             updateNotification()
         }
 
+        // Смена режима звука: в саундпад-режиме поднимаем системную
+        // громкость, иначе усиление в DSP не слышно.
+        audioPlayer.onModeChanged = { mode ->
+            systemVolume?.apply(mode == AudioPlayer.MODE_SOUND)
+        }
+
         // Сохраняем настройки DSP, чтобы они пережили перезапуск.
         audioPlayer.onSettingsChanged = {
             prefs.volumePercent = audioPlayer.volumePercent()
@@ -95,6 +122,9 @@ class FloatingService : Service() {
             prefs.eqMid = audioPlayer.eqMid
             prefs.eqHigh = audioPlayer.eqHigh
             prefs.stereoWidth = audioPlayer.stereoWidth
+            prefs.soundpadMode = audioPlayer.mode == AudioPlayer.MODE_SOUND
+            prefs.shuffle = audioPlayer.isShuffleEnabled()
+            prefs.repeat = audioPlayer.isRepeatEnabled()
         }
 
         // Уведомление запускаем после создания плеера — в нём уже есть
@@ -285,6 +315,9 @@ class FloatingService : Service() {
         window?.destroy()
         monitor?.stop()
         player?.release()
+        // Возвращаем системную громкость как было — не оставляем телефон
+        // на максимуме после выхода из приложения.
+        systemVolume?.restore()
         super.onDestroy()
     }
 
