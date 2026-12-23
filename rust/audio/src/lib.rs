@@ -30,6 +30,7 @@ pub mod decoder;
 pub mod dsp;
 pub mod jni_bridge;
 pub mod limiter;
+pub mod mic_normalizer;
 pub mod resampler;
 
 use std::path::Path;
@@ -39,6 +40,7 @@ use std::time::Duration;
 
 use dsp::Dsp;
 use limiter::Limiter;
+use mic_normalizer::MicNormalizer;
 use resampler::SincResampler;
 
 /// Фиксированная выходная частота для AudioTrack.
@@ -54,6 +56,15 @@ const CHUNK_FRAMES: usize = 4096;
 
 /// Сколько ждать данные, если кольцо пусто (максимум).
 const MAX_READ_WAIT: Duration = Duration::from_millis(500);
+
+/// Длина плавного перехода (fade) в фреймах.
+///
+/// ~46 мс при 44.1 кГц — достаточно, чтобы щелчок на границе треков
+/// стал неслышным, и достаточно мало, чтобы не слышно было «разгона».
+const FADE_FRAMES: usize = 2048;
+
+/// Шаг изменения гейна перехода за один фрейм (линейная рампа).
+const FADE_STEP: f32 = 1.0 / FADE_FRAMES as f32;
 
 /// Пресеты 3-полосного эквалайзера (значения в десятых долях дБ).
 ///
@@ -94,6 +105,8 @@ pub struct Player {
     track_meta: Mutex<decoder::TrackMeta>,
     /// DSP для мониторинга микрофона (создаётся один раз).
     mic_dsp: Mutex<Dsp>,
+    /// Нормализатор громкости микрофона (AGC).
+    mic_normalizer: Mutex<MicNormalizer>,
     /// Уровень сигнала (RMS) последнего блока — 0..100.
     level: AtomicI32,
 }
@@ -123,6 +136,15 @@ struct PlayerInner {
     position_base_ms: i32,
     /// Декодер дошёл до конца файла.
     eof: bool,
+    /// Текущий гейн плавного перехода (0..1).
+    ///
+    /// На старте трека поднимается с 0 до 1, в конце опускается до 0.
+    /// Это убирает щелчок на границах треков.
+    fade_gain: f32,
+    /// К чему стремится гейн перехода (0.0 — тишина, 1.0 — полный).
+    fade_target: f32,
+    /// Насколько гейн меняется за один фрейм.
+    fade_step: f32,
     /// Номер поколения воркера: старый воркер выходит, когда поколение меняется.
     generation: u64,
     /// Флаг остановки текущего воркера.
@@ -141,6 +163,9 @@ impl PlayerInner {
             frames_read: 0,
             position_base_ms: 0,
             eof: false,
+            fade_gain: 0.0,
+            fade_target: 1.0,
+            fade_step: FADE_STEP,
             generation: 0,
             stop_flag: Arc::new(AtomicBool::new(false)),
         }
@@ -190,6 +215,44 @@ impl PlayerInner {
         self.position_base_ms = 0;
         self.eof = false;
         self.limiter.reset();
+        // Переход начинаем заново — с нуля, сигнал не должен «прыгнуть».
+        self.fade_gain = 0.0;
+        self.fade_target = 1.0;
+    }
+
+    /// Применяет плавный переход к блоку.
+    ///
+    /// Переход идёт к `fade_target`: 1.0 в начале трека (подъём),
+    /// 0.0 в конце (спуск). Гейн меняется на `fade_step` за фрейм
+    /// и не выходит за цель.
+    fn apply_fade(&mut self, buf: &mut [f32], target: f32) {
+        let frames = buf.len() / 2;
+        if frames == 0 {
+            return;
+        }
+
+        // Уже на месте — ничего не делаем.
+        if (self.fade_gain - self.fade_target).abs() < 1e-6 {
+            return;
+        }
+
+        for i in 0..frames {
+            let gain = self.fade_gain;
+            buf[i * 2] *= gain;
+            buf[i * 2 + 1] *= gain;
+
+            // Направление — к цели.
+            let direction = if target > self.fade_gain { 1.0 } else { -1.0 };
+            let next = self.fade_gain + self.fade_step * direction;
+
+            // Не перешагиваем цель.
+            if (target - self.fade_gain).signum() != (target - next).signum() {
+                self.fade_gain = target;
+            } else {
+                self.fade_gain = next;
+            }
+            self.fade_gain = self.fade_gain.clamp(0.0, 1.0);
+        }
     }
 }
 
@@ -214,6 +277,7 @@ impl Player {
             stereo_width: AtomicI32::new(100),
             track_meta: Mutex::new(decoder::TrackMeta::default()),
             mic_dsp: Mutex::new(Dsp::new(44_100)),
+            mic_normalizer: Mutex::new(MicNormalizer::new()),
             level: AtomicI32::new(0),
         }
     }
@@ -456,6 +520,13 @@ impl Player {
         let n = inner.pop(&mut buf, frames);
         buf.truncate(n * 2);
 
+        // Плавный переход: в начале трека сигнал плавно поднимается,
+        // в конце — плавно опускается. Без этого на границах слышен щелчок.
+        let at_end = inner.eof && inner.available == 0;
+        let fade_target = if at_end { 0.0 } else { 1.0 };
+        inner.fade_target = fade_target;
+        inner.apply_fade(&mut buf, fade_target);
+
         inner.dsp.process_buffer(&mut buf);
         inner.limiter.process(&mut buf);
 
@@ -558,11 +629,14 @@ impl Player {
             .store((target * 1000.0) as i32, Ordering::Relaxed);
     }
 
-    /// Обрабатывает PCM с микрофона: применяет гейн + басбуст.
+    /// Обрабатывает PCM с микрофона: нормализация + гейн + басбуст.
     /// Используется для мониторинга «как слышат другие».
     ///
     /// Компрессор и EQ здесь отключены: для мониторинга важна честность
     /// сигнала, а не «продавливание» громкости.
+    ///
+    /// Нормализация (AGC) — обязательна: микрофон телефона выдаёт тихий
+    /// сигнал, и без неё мониторинг невозможно услышать.
     pub fn process_mic_pcm(&self, input: &[i16]) -> Vec<i16> {
         let Ok(mut dsp) = self.mic_dsp.lock() else {
             return input.to_vec();
@@ -577,6 +651,12 @@ impl Player {
         );
 
         let mut buf: Vec<f32> = input.iter().map(|&s| s as f32 / 32767.0).collect();
+
+        // Нормализация громкости: тихий голос поднимается до слышимого.
+        if let Ok(mut norm) = self.mic_normalizer.lock() {
+            norm.process(&mut buf);
+        }
+
         dsp.process_buffer(&mut buf);
         buf.into_iter()
             .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
@@ -781,6 +861,76 @@ mod tests {
         assert_eq!(n, 2);
         assert!((out[0] - 0.1).abs() < 1e-6);
         assert!((out[2] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fade_in_starts_from_zero_and_reaches_one() {
+        let mut inner = PlayerInner::new();
+        let mut buf = vec![1.0f32; 200];
+        inner.fade_target = 1.0;
+        inner.apply_fade(&mut buf, 1.0);
+
+        // Первый фрейм почти нулевой — так и должно быть.
+        assert!(buf[0] < 0.01, "первый фрейм должен быть почти нулевым");
+
+        // После полного перехода гейн равен единице.
+        let mut inner2 = PlayerInner::new();
+        let mut buf2 = vec![1.0f32; (FADE_FRAMES + 100) * 2];
+        inner2.fade_target = 1.0;
+        inner2.apply_fade(&mut buf2, 1.0);
+        assert!(
+            (buf2[(FADE_FRAMES - 1) * 2] - 1.0).abs() < 0.01,
+            "к концу перехода гейн должен стать единицей, got {}",
+            buf2[(FADE_FRAMES - 1) * 2]
+        );
+    }
+
+    #[test]
+    fn fade_out_reaches_zero() {
+        let mut inner = PlayerInner::new();
+        // Сначала поднимаем до единицы.
+        let mut up = vec![1.0f32; FADE_FRAMES * 2];
+        inner.fade_target = 1.0;
+        inner.apply_fade(&mut up, 1.0);
+        assert!(
+            (up[up.len() - 2] - 1.0).abs() < 0.01,
+            "подъём должен дойти до 1.0"
+        );
+
+        // Теперь опускаем.
+        inner.fade_target = 0.0;
+        let mut down = vec![1.0f32; FADE_FRAMES * 2];
+        inner.apply_fade(&mut down, 0.0);
+        assert!(
+            down[down.len() - 2].abs() < 0.01,
+            "в конце перехода вниз сигнал должен быть почти нулевым, got {}",
+            down[down.len() - 2]
+        );
+    }
+
+    #[test]
+    fn fade_is_monotonic_up() {
+        let mut inner = PlayerInner::new();
+        let mut buf = vec![1.0f32; 500];
+        inner.fade_target = 1.0;
+        inner.apply_fade(&mut buf, 1.0);
+
+        let mut prev = -1.0f32;
+        for s in buf.iter().step_by(2) {
+            assert!(*s >= prev, "гейн перехода должен расти монотонно");
+            prev = *s;
+        }
+    }
+
+    #[test]
+    fn fade_never_exceeds_unity() {
+        let mut inner = PlayerInner::new();
+        let mut buf = vec![1.0f32; FADE_FRAMES * 3];
+        inner.fade_target = 1.0;
+        inner.apply_fade(&mut buf, 1.0);
+        for s in buf.iter() {
+            assert!(*s <= 1.0001, "переход не должен превышать единицу");
+        }
     }
 
     // --- Интеграционные тесты с настоящим аудиофайлом ---
