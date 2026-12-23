@@ -34,7 +34,6 @@ class FloatingService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs.get(this)
-        startForegroundCompat()
 
         val audioPlayer = AudioPlayer()
         val micMonitor = MicMonitor(this)
@@ -44,6 +43,8 @@ class FloatingService : Service() {
         // Настройки DSP из сохранённых.
         audioPlayer.setVolumePercent(prefs.volumePercent)
         audioPlayer.setBassBoost(prefs.bassEnabled, prefs.bassStrength)
+        audioPlayer.setEq(prefs.eqLow, prefs.eqMid, prefs.eqHigh)
+        audioPlayer.setStereoWidth(prefs.stereoWidth)
 
         // Бесконечное воспроизведение по умолчанию.
         audioPlayer.setRepeat(true)
@@ -53,14 +54,25 @@ class FloatingService : Service() {
         audioPlayer.setPlaylist(tracks)
 
         // Реакция на смену трека — обновляем заголовок в окне.
-        audioPlayer.onTrackChanged = { index -> updateTrackInfo(index) }
+        audioPlayer.onTrackChanged = { index ->
+            updateTrackInfo(index)
+            updateNotification()
+        }
 
         // Сохраняем настройки DSP, чтобы они пережили перезапуск.
         audioPlayer.onSettingsChanged = {
             prefs.volumePercent = audioPlayer.volumePercent()
             prefs.bassStrength = audioPlayer.bassStrength
             prefs.bassEnabled = audioPlayer.bassStrength > 0
+            prefs.eqLow = audioPlayer.eqLow
+            prefs.eqMid = audioPlayer.eqMid
+            prefs.eqHigh = audioPlayer.eqHigh
+            prefs.stereoWidth = audioPlayer.stereoWidth
         }
+
+        // Уведомление запускаем после создания плеера — в нём уже есть
+        // контролы и название текущего трека.
+        startForegroundCompat()
 
         val w = FloatingWindow(this, audioPlayer, micMonitor) {
             // Пользователь закрыл окно — останавливаем сервис.
@@ -84,13 +96,31 @@ class FloatingService : Service() {
         watcher!!.start()
     }
 
-    /** Обновляет заголовок трека в плавающем окне. */
+    /**
+     * Обновляет заголовок трека в плавающем окне.
+     *
+     * Приоритет — у теги из файла (название/исполнитель), если декодер их
+     * прочитал. Иначе берём имя файла.
+     */
     private fun updateTrackInfo(index: Int) {
         val tracks = prefs.tracks()
         if (index !in tracks.indices) return
         val path = tracks[index]
-        val name = path.substringAfterLast('/').substringBeforeLast('.')
-        window?.updateTrackInfo(name, "MicroPrime")
+        val fallback = path.substringAfterLast('/').substringBeforeLast('.')
+
+        val metaTitle = player?.trackTitle().orEmpty()
+        val metaArtist = player?.trackArtist().orEmpty()
+        val metaAlbum = player?.trackAlbum().orEmpty()
+
+        val title = if (metaTitle.isNotBlank()) metaTitle else fallback
+        val artist = when {
+            metaArtist.isNotBlank() && metaAlbum.isNotBlank() -> "$metaArtist · $metaAlbum"
+            metaArtist.isNotBlank() -> metaArtist
+            metaAlbum.isNotBlank() -> metaAlbum
+            else -> "MicroPrime"
+        }
+
+        window?.updateTrackInfo(title, artist)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -98,6 +128,19 @@ class FloatingService : Service() {
             ACTION_STOP -> {
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_PLAY_PAUSE -> {
+                player?.toggle()
+                updateNotification()
+                return START_STICKY
+            }
+            ACTION_NEXT -> {
+                player?.next()
+                return START_STICKY
+            }
+            ACTION_PREV -> {
+                player?.previous()
+                return START_STICKY
             }
         }
         return START_STICKY
@@ -153,34 +196,107 @@ class FloatingService : Service() {
             nm.createNotificationChannel(channel)
         }
 
+        notificationManager = nm
+        notification = buildNotification()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                1001,
+                notification!!,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(1001, notification!!)
+        }
+    }
+
+    private lateinit var notificationManager: NotificationManager
+    private var notification: Notification? = null
+
+    /** Кнопки в уведомлении: назад / play-pause / вперёд / стоп. */
+    private fun buildNotification(): Notification {
+        val channelId = "microprime_service"
+
         val openIntent = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val notification: Notification = NotificationCompat.Builder(this, channelId)
+        val playing = player?.isPlaying() ?: false
+
+        val builder = NotificationCompat.Builder(this, channelId)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.service_notification))
+            .setContentText(currentTrackLabel())
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                1001,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(1001, notification)
+        // Кнопка play/pause.
+        builder.addAction(
+            if (playing) R.drawable.ic_pause else R.drawable.ic_play,
+            if (playing) "Пауза" else "Играть",
+            servicePendingIntent(ACTION_PLAY_PAUSE, 1)
+        )
+        // Кнопка «вперёд».
+        builder.addAction(
+            R.drawable.ic_next,
+            "Далее",
+            servicePendingIntent(ACTION_NEXT, 2)
+        )
+        // Кнопка «назад».
+        builder.addAction(
+            R.drawable.ic_prev,
+            "Назад",
+            servicePendingIntent(ACTION_PREV, 3)
+        )
+        // Кнопка «стоп».
+        builder.addAction(
+            R.drawable.ic_stop,
+            "Стоп",
+            servicePendingIntent(ACTION_STOP, 4)
+        )
+
+        val built = builder.build()
+        notificationManager.notify(1001, built)
+        return built
+    }
+
+    /** Обновляет уведомление (после смены трека или состояния play/pause). */
+    private fun updateNotification() {
+        notification = buildNotification()
+    }
+
+    /** Текст для уведомления: «Исполнитель — Название» или «MicroPrime». */
+    private fun currentTrackLabel(): String {
+        val p = player ?: return getString(R.string.service_notification)
+        val title = p.trackTitle()
+        val artist = p.trackArtist()
+        return when {
+            title.isNotBlank() && artist.isNotBlank() -> "$artist — $title"
+            title.isNotBlank() -> title
+            else -> getString(R.string.service_notification)
         }
+    }
+
+    private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, FloatingService::class.java).setAction(action)
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
     }
 
     companion object {
         const val ACTION_STOP = "com.microprime.app.STOP"
+        const val ACTION_PLAY_PAUSE = "com.microprime.app.PLAY_PAUSE"
+        const val ACTION_NEXT = "com.microprime.app.NEXT"
+        const val ACTION_PREV = "com.microprime.app.PREV"
 
         fun start(context: Context) {
             val intent = Intent(context, FloatingService::class.java)

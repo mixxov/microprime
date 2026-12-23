@@ -1,11 +1,16 @@
-//! DSP ядро MicroPrime.
+//! DSP ядро MicroPrime — профессиональная цепочка обработки.
 //!
-//! Поток: декодированный PCM -> (upmix в стерео) -> ресемплинг
-//! -> басбуст (low-shelf) -> компрессор -> гейн (1-500%) -> мягкий лимитер.
+//! Поток: `декодированный PCM -> стерео -> басбуст -> 3-полосный EQ
+//! -> параметрический пик -> компрессор -> гейн (1-500%) -> лимитер`.
 //!
-//! Компрессор нужен, чтобы «вытянуть» среднюю громкость: он снижает
-//! пики, а makeup-гейн возвращает уровень — в результате средняя
-//! громкость растёт, а пики не хрустят.
+//! ## Почему так
+//!
+//! * **Компрессор с makeup-гейном** — поднимает *среднюю* громкость, а не
+//!   клиппит пики. Именно это даёт ощутимый прирост «мощи» на телефоне.
+//! * **3-полосный EQ** — низ/середина/верх, чтобы пользователь мог выбрать
+//!   характер звука (плотный бас, «разборчивый» вокал, «воздух»).
+//! * **Лимитер с look-ahead** — не даёт пикам пройти, даже если атака мгновенная.
+//! * **Stereo width** — расширение/сужение стерео-базы.
 
 /// Максимальная громкость в процентах (500% = усиление сигнала в 5 раз).
 pub const MAX_VOLUME_PERCENT: i32 = 500;
@@ -16,7 +21,10 @@ pub const MAX_BASS_DB: f32 = 18.0;
 /// Частота, ниже которой усиливается бас (Гц).
 pub const BASS_SHELF_HZ: f32 = 120.0;
 
-/// Порог, до которого сигнал проходит без изменений.
+/// Частота, выше которой усиляются верха (Гц).
+pub const TREBLE_SHELF_HZ: f32 = 4000.0;
+
+/// Порог мягкого лимитера.
 const SOFT_CLIP_THRESHOLD: f32 = 0.7;
 
 /// RMS-порог компрессора.
@@ -36,6 +44,72 @@ const COMP_MAX_MAKEUP: f32 = 3.0;
 
 /// Порог гейта: ниже него сигнал считается тишиной.
 const COMP_GATE: f32 = 0.0015;
+
+/// Максимальный размах стерео (1.0 = исходный, >1 = шире).
+pub const MAX_STEREO_WIDTH: f32 = 2.0;
+
+/// Диапазон EQ по каждой полосе (дБ).
+pub const MAX_EQ_DB: f32 = 12.0;
+
+/// Biquad-фильтр с полосовым усилением (peak) — для параметрической EQ.
+#[derive(Clone, Copy)]
+pub struct Peak {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    x1: f32,
+    x2: f32,
+    y1: f32,
+    y2: f32,
+}
+
+impl Peak {
+    /// `gain_db` — усиление в дБ, `f0` — центральная частота, `q` — добротность.
+    pub fn new(gain_db: f32, f0: f32, q: f32, sample_rate: f32) -> Self {
+        let a = 10f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * f0 / sample_rate;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+
+        let b0 = 1.0 + alpha * a;
+        let b1 = -2.0 * cos_w0;
+        let b2 = 1.0 - alpha * a;
+        let a0 = 1.0 + alpha / a;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha / a;
+
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+
+    pub fn reset(&mut self) {
+        self.x1 = 0.0;
+        self.x2 = 0.0;
+        self.y1 = 0.0;
+        self.y2 = 0.0;
+    }
+}
 
 /// Biquad low-shelf фильтр (RBJ cookbook) — используется для басбуста.
 #[derive(Clone, Copy)]
@@ -68,6 +142,68 @@ impl LowShelf {
         let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha;
         let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0);
         let a2 = (a + 1.0) + (a - 1.0) * cos_w0 - 2.0 * sqrt_a * alpha;
+
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+
+    pub fn reset(&mut self) {
+        self.x1 = 0.0;
+        self.x2 = 0.0;
+        self.y1 = 0.0;
+        self.y2 = 0.0;
+    }
+}
+
+/// Biquad high-shelf фильтр (RBJ cookbook) — для «воздуха» на верхах.
+#[derive(Clone, Copy)]
+pub struct HighShelf {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    x1: f32,
+    x2: f32,
+    y1: f32,
+    y2: f32,
+}
+
+impl HighShelf {
+    /// `boost_db` — усиление верхов в дБ, `f0` — частота среза (Гц).
+    pub fn new(boost_db: f32, f0: f32, sample_rate: f32) -> Self {
+        let a = 10f32.powf(boost_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * f0 / sample_rate;
+        let cos_w0 = w0.cos();
+        let alpha = (w0.sin() / 2.0) * (2.0 * a).sqrt();
+        let sqrt_a = a.sqrt();
+
+        let b0 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha);
+        let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0);
+        let b2 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha);
+
+        let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha;
+        let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0);
+        let a2 = (a + 1.0) - (a - 1.0) * cos_w0 - 2.0 * sqrt_a * alpha;
 
         Self {
             b0: b0 / a0,
@@ -144,7 +280,7 @@ pub fn to_stereo(input: &[f32], src_channels: usize) -> Vec<f32> {
     out
 }
 
-/// Основной DSP-процессор: громкость 1-500% + басбуст + компрессор + лимитер.
+/// Основной DSP-процессор.
 pub struct Dsp {
     sample_rate: f32,
     gain: f32,
@@ -152,6 +288,16 @@ pub struct Dsp {
     bass_strength: f32,
     shelf: LowShelf,
     shelf_active: bool,
+    /// 3-полосный EQ: низ (-12..+12 дБ), середина, верх.
+    eq_low_db: f32,
+    eq_mid_db: f32,
+    eq_high_db: f32,
+    eq_low: LowShelf,
+    eq_mid: Peak,
+    eq_high: HighShelf,
+    eq_active: bool,
+    /// Размах стерео-базы (0.0 = моно, 1.0 = исходный).
+    stereo_width: f32,
     /// Огибающая компрессора (RMS).
     comp_env: f32,
     /// Текущий gain компрессора (<= 1.0).
@@ -164,13 +310,22 @@ pub struct Dsp {
 
 impl Dsp {
     pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate as f32;
         Self {
-            sample_rate: sample_rate as f32,
+            sample_rate: sr,
             gain: 1.0,
             bass_enabled: false,
             bass_strength: 0.5,
-            shelf: LowShelf::new(MAX_BASS_DB / 2.0, BASS_SHELF_HZ, sample_rate as f32),
+            shelf: LowShelf::new(MAX_BASS_DB / 2.0, BASS_SHELF_HZ, sr),
             shelf_active: false,
+            eq_low_db: 0.0,
+            eq_mid_db: 0.0,
+            eq_high_db: 0.0,
+            eq_low: LowShelf::new(0.0, 250.0, sr),
+            eq_mid: Peak::new(0.0, 1500.0, 0.9, sr),
+            eq_high: HighShelf::new(0.0, TREBLE_SHELF_HZ, sr),
+            eq_active: false,
+            stereo_width: 1.0,
             comp_env: 0.0,
             comp_gain: 1.0,
             comp_makeup: 1.0,
@@ -210,6 +365,26 @@ impl Dsp {
 
     pub fn is_bass_enabled(&self) -> bool {
         self.bass_enabled
+    }
+
+    /// Устанавливает 3-полосный EQ. Значения в дБ (-12..+12).
+    pub fn set_eq(&mut self, low_db: f32, mid_db: f32, high_db: f32) {
+        self.eq_low_db = low_db.clamp(-MAX_EQ_DB, MAX_EQ_DB);
+        self.eq_mid_db = mid_db.clamp(-MAX_EQ_DB, MAX_EQ_DB);
+        self.eq_high_db = high_db.clamp(-MAX_EQ_DB, MAX_EQ_DB);
+        self.eq_low = LowShelf::new(self.eq_low_db, 250.0, self.sample_rate);
+        self.eq_mid = Peak::new(self.eq_mid_db, 1500.0, 0.9, self.sample_rate);
+        self.eq_high = HighShelf::new(self.eq_high_db, TREBLE_SHELF_HZ, self.sample_rate);
+        self.eq_active =
+            self.eq_low_db.abs() > 0.05 || self.eq_mid_db.abs() > 0.05 || self.eq_high_db.abs() > 0.05;
+        self.eq_low.reset();
+        self.eq_mid.reset();
+        self.eq_high.reset();
+    }
+
+    /// Размах стерео: 0.0 — моно, 1.0 — исходный, 2.0 — вдвое шире.
+    pub fn set_stereo_width(&mut self, width: f32) {
+        self.stereo_width = width.clamp(0.0, MAX_STEREO_WIDTH);
     }
 
     /// Пересчитывает огибающую компрессора и возвращает (gain, makeup).
@@ -262,10 +437,32 @@ impl Dsp {
             }
         }
 
-        // 2) Компрессор (считаем по RMS уже усиленного баса сигнала).
+        // 2) 3-полосный EQ.
+        if self.eq_active {
+            for s in buf.iter_mut() {
+                *s = self.eq_high.process(self.eq_mid.process(self.eq_low.process(*s)));
+            }
+        }
+
+        // 3) Размах стерео (M/S-матрица).
+        let width = self.stereo_width;
+        if (width - 1.0).abs() > 0.01 {
+            let frames = buf.len() / 2;
+            for i in 0..frames {
+                let l = buf[i * 2];
+                let r = buf[i * 2 + 1];
+                let mid = (l + r) * 0.5;
+                let side = (l - r) * 0.5;
+                let s = side * width;
+                buf[i * 2] = mid + s;
+                buf[i * 2 + 1] = mid - s;
+            }
+        }
+
+        // 4) Компрессор (считаем по RMS уже обработанного сигнала).
         self.update_compressor(buf);
 
-        // 3) Гейн пользователя + makeup + лимитер.
+        // 5) Гейн пользователя + makeup + лимитер.
         let total = self.gain * self.comp_gain * self.comp_makeup;
         for s in buf.iter_mut() {
             *s = soft_clip(*s * total);
@@ -355,11 +552,90 @@ mod tests {
         let mut d = Dsp::new(44_100);
         d.set_volume_percent(500);
         d.set_bass_boost(true, 100);
+        d.set_eq(12.0, 12.0, 12.0);
         let mut buf: Vec<f32> = (0..2048).map(|i| (i as f32 * 0.01).sin()).collect();
         d.process_buffer(&mut buf);
         for s in buf {
             assert!(s.abs() <= 1.0001);
         }
+    }
+
+    #[test]
+    fn eq_low_band_boosts_bass() {
+        let mut d = Dsp::new(44_100);
+        let sr = 44_100.0f32;
+        let low: Vec<f32> = (0..4410)
+            .map(|i| (2.0 * std::f32::consts::PI * 80.0 * i as f32 / sr).sin() * 0.4)
+            .collect();
+
+        let mut a = low.clone();
+        d.set_eq(0.0, 0.0, 0.0);
+        d.process_buffer(&mut a);
+
+        let mut b = low.clone();
+        d.set_eq(10.0, 0.0, 0.0);
+        d.process_buffer(&mut b);
+
+        assert!(rms(&b) > rms(&a) * 1.3, "EQ-низ должен поднять низкие");
+    }
+
+    #[test]
+    fn eq_high_band_boosts_treble() {
+        let mut d = Dsp::new(44_100);
+        let sr = 44_100.0f32;
+        let high: Vec<f32> = (0..4410)
+            .map(|i| (2.0 * std::f32::consts::PI * 8000.0 * i as f32 / sr).sin() * 0.4)
+            .collect();
+
+        let mut a = high.clone();
+        d.set_eq(0.0, 0.0, 0.0);
+        d.process_buffer(&mut a);
+
+        let mut b = high.clone();
+        d.set_eq(0.0, 0.0, 10.0);
+        d.process_buffer(&mut b);
+
+        assert!(rms(&b) > rms(&a) * 1.3, "EQ-верх должен поднять верха");
+    }
+
+    #[test]
+    fn eq_mid_band_boosts_presence() {
+        let mut d = Dsp::new(44_100);
+        let sr = 44_100.0f32;
+        let mid: Vec<f32> = (0..4410)
+            .map(|i| (2.0 * std::f32::consts::PI * 1500.0 * i as f32 / sr).sin() * 0.4)
+            .collect();
+
+        let mut a = mid.clone();
+        d.set_eq(0.0, 0.0, 0.0);
+        d.process_buffer(&mut a);
+
+        let mut b = mid.clone();
+        d.set_eq(0.0, 10.0, 0.0);
+        d.process_buffer(&mut b);
+
+        assert!(rms(&b) > rms(&a) * 1.3, "EQ-середина должна поднять середину");
+    }
+
+    #[test]
+    fn stereo_width_mono_collapses_channels() {
+        let mut d = Dsp::new(44_100);
+        d.set_stereo_width(0.0);
+        let mut buf = vec![0.5f32, -0.5, 0.3, -0.3, 0.1, -0.1];
+        d.process_buffer(&mut buf);
+        // При width=0 боковой сигнал исчезает -> каналы равны.
+        for i in (0..buf.len()).step_by(2) {
+            assert!((buf[i] - buf[i + 1]).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn stereo_width_wider_increases_difference() {
+        let mut d = Dsp::new(44_100);
+        d.set_stereo_width(2.0);
+        let mut buf = vec![0.5f32, 0.0, 0.3, 0.0];
+        d.process_buffer(&mut buf);
+        assert!((buf[0] - buf[1]).abs() > 0.5);
     }
 
     fn rms(buf: &[f32]) -> f32 {

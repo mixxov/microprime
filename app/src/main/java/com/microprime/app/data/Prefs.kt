@@ -27,6 +27,10 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
         const val KEY_BASS_STRENGTH = "bass_strength"
         const val KEY_ONBOARDING_DONE = "onboarding_done"
         const val KEY_MONITOR_ENABLED = "monitor_enabled"
+        const val KEY_EQ_LOW = "eq_low"
+        const val KEY_EQ_MID = "eq_mid"
+        const val KEY_EQ_HIGH = "eq_high"
+        const val KEY_STEREO_WIDTH = "stereo_width"
 
         @Volatile
         private var instance: Prefs? = null
@@ -81,6 +85,26 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
     var monitorEnabled: Boolean
         get() = prefs.getBoolean(KEY_MONITOR_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_MONITOR_ENABLED, value).apply()
+
+    // --- 3-полосный EQ (десятые доли дБ) ---
+
+    var eqLow: Int
+        get() = prefs.getInt(KEY_EQ_LOW, 0).coerceIn(-120, 120)
+        set(value) = prefs.edit().putInt(KEY_EQ_LOW, value.coerceIn(-120, 120)).apply()
+
+    var eqMid: Int
+        get() = prefs.getInt(KEY_EQ_MID, 0).coerceIn(-120, 120)
+        set(value) = prefs.edit().putInt(KEY_EQ_MID, value.coerceIn(-120, 120)).apply()
+
+    var eqHigh: Int
+        get() = prefs.getInt(KEY_EQ_HIGH, 0).coerceIn(-120, 120)
+        set(value) = prefs.edit().putInt(KEY_EQ_HIGH, value.coerceIn(-120, 120)).apply()
+
+    // --- Размах стерео (0 — моно, 100 — исходный, 200 — вдвое шире) ---
+
+    var stereoWidth: Int
+        get() = prefs.getInt(KEY_STEREO_WIDTH, 100).coerceIn(0, 200)
+        set(value) = prefs.edit().putInt(KEY_STEREO_WIDTH, value.coerceIn(0, 200)).apply()
 
     // --- Онбординг ---
 

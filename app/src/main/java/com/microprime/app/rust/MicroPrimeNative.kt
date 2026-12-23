@@ -58,7 +58,7 @@ object MicroPrimeNative {
 
     // --- DSP ---
 
-    /** Громкость 1..300 (в процентах). */
+    /** Громкость 1..500 (в процентах). */
     external fun setVolumePercent(percent: Int)
 
     external fun getVolumePercent(): Int
@@ -68,8 +68,34 @@ object MicroPrimeNative {
 
     external fun isBassEnabled(): Boolean
 
+    external fun getBassStrength(): Int
+
+    external fun setBassStrength(strength: Int)
+
+    /** 3-полосный EQ: значения в десятых долях дБ (-120..120). */
+    external fun setEq(low: Int, mid: Int, high: Int)
+
+    external fun getEqLow(): Int
+
+    external fun getEqMid(): Int
+
+    external fun getEqHigh(): Int
+
+    /** Размах стерео: 0 — моно, 100 — исходный, 200 — вдвое шире. */
+    external fun setStereoWidth(percent: Int)
+
+    external fun getStereoWidth(): Int
+
     /** Обрабатывает PCM с микрофона (для мониторинга). */
     external fun processMicPcm(input: ShortArray): ShortArray
+
+    // --- Метаданные ---
+
+    external fun getTrackTitle(): String
+
+    external fun getTrackArtist(): String
+
+    external fun getTrackAlbum(): String
 
     // --- Служебное ---
 

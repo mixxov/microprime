@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
  *  - [collapsed] — маленькая плавающая иконка приложения; тап по ней
  *    раскрывает основное меню;
  *  - раскрытое меню — название трека, прогресс, кнопки управления,
- *    слайдер громкости 1..500%, слайдер басбуста, тумблеры
+ *    вкладки «Плеер / Эквалайзер», слайдеры громкости/баса/EQ, тумблеры
  *    «Саунд / Мик / Повтор» и кнопка закрытия.
  *
  * Окно перетаскивается за заголовок (или за саму иконку в свёрнутом виде).
@@ -49,13 +49,19 @@ class PlayerView(
         private val TEXT = 0xFFE6E8F5.toInt()
         private val TEXT_DIM = 0xFF9AA3CC.toInt()
         private val GREEN = 0xFF4ADE80.toInt()
-        private val RED = 0xFFFF6B6B.toInt()
 
         /** Максимальная громкость (в процентах). */
         const val MAX_VOLUME = AudioPlayer.MAX_VOLUME_PERCENT
 
         /** Максимальная сила басбуста (0..100 -> 0..18 дБ). */
         const val MAX_BASS_STRENGTH = 100
+
+        /** Максимальный размах EQ в десятых долях дБ. */
+        const val MAX_EQ = 120
+
+        // Вкладки.
+        private const val TAB_PLAYER = 0
+        private const val TAB_EQ = 1
 
         // Зоны нажатия.
         private const val ZONE_NONE = 0
@@ -71,6 +77,17 @@ class PlayerView(
         private const val ZONE_LOOP = 10
         private const val ZONE_VOL_SLIDER = 11
         private const val ZONE_BASS_SLIDER = 12
+        private const val ZONE_PROGRESS = 13
+        private const val ZONE_TAB_PLAYER = 14
+        private const val ZONE_TAB_EQ = 15
+        private const val ZONE_EQ_LOW = 16
+        private const val ZONE_EQ_MID = 17
+        private const val ZONE_EQ_HIGH = 18
+        private const val ZONE_EQ_PRESET = 19
+        private const val ZONE_STEREO = 20
+        private const val ZONE_EQ_LOW_SLIDER = 21
+        private const val ZONE_EQ_MID_SLIDER = 22
+        private const val ZONE_EQ_HIGH_SLIDER = 23
     }
 
     private val density = resources.displayMetrics.density
@@ -121,8 +138,15 @@ class PlayerView(
             invalidate()
         }
 
+    /** Активная вкладка: плеер или эквалайзер. */
+    private var tab = TAB_PLAYER
+
     private var volumePercent = 100
     private var bassStrength = 0
+    private var eqLow = 0
+    private var eqMid = 0
+    private var eqHigh = 0
+    private var stereoWidth = 100
     private var monitorEnabled = false
     private var soundpadMode = true
     private var repeatEnabled = true
@@ -143,12 +167,27 @@ class PlayerView(
     private var monitorRect = RectF()
     private var repeatRect = RectF()
     private var headerRect = RectF()
+    private var progressRect = RectF()
+    private var tabPlayerRect = RectF()
+    private var tabEqRect = RectF()
+    private var eqLowSliderRect = RectF()
+    private var eqMidSliderRect = RectF()
+    private var eqHighSliderRect = RectF()
+    private var stereoRect = RectF()
+
+    /** Прямоугольники чипов пресетов (индекс = номер пресета). */
+    private var presetHitRects: Array<RectF> = arrayOf(
+        RectF(), RectF(), RectF(), RectF(), RectF(), RectF()
+    )
 
     // --- Драг / тап ---
     private var pressedZone = ZONE_NONE
     private var moved = false
     private var downX = 0f
     private var downY = 0f
+
+    /** Индекс нажатого пресета (вкладка EQ). */
+    private var pressedPreset = -1
 
     /** Иконка приложения для плавающей «пузырька». */
     private val bubbleIcon: Bitmap? = loadAppIcon(context)
@@ -241,33 +280,57 @@ class PlayerView(
             closeRect.centerX() - dp(4f), closeRect.centerY() + dp(4f), iconPaint
         )
 
-        // --- Полоса прогресса ---
-        val progressTop = dp(56f)
-        val progressH = dp(4f)
+        // --- Вкладки ---
+        val tabY = dp(48f)
+        val tabH = dp(26f)
+        val tabGap = dp(6f)
+        val tabW = (w - pad * 2 - tabGap) / 2f
+        tabPlayerRect = RectF(pad, tabY, pad + tabW, tabY + tabH)
+        tabEqRect = RectF(pad + tabW + tabGap, tabY, w - pad, tabY + tabH)
+        drawTab(canvas, tabPlayerRect, "Плеер", tab == TAB_PLAYER)
+        drawTab(canvas, tabEqRect, "Эквалайзер", tab == TAB_EQ)
+
+        if (tab == TAB_EQ) {
+            drawEqTab(canvas, w, pad)
+        } else {
+            drawPlayerTab(canvas, w, pad)
+        }
+    }
+
+    // --- Вкладка «Плеер» ---
+
+    private fun drawPlayerTab(canvas: Canvas, w: Float, pad: Float) {
+        // --- Полоса прогресса (с перемоткой тапом) ---
+        val progressTop = dp(86f)
+        val progressH = dp(5f)
+        progressRect = RectF(pad, progressTop, w - pad, progressTop + progressH)
         trackPaint.color = ACCENT_DIM
-        canvas.drawRoundRect(
-            RectF(pad, progressTop, w - pad, progressTop + progressH),
-            progressH / 2f, progressH / 2f, trackPaint
-        )
+        canvas.drawRoundRect(progressRect, progressH / 2f, progressH / 2f, trackPaint)
         fillPaint.color = ACCENT
         canvas.drawRoundRect(
-            RectF(pad, progressTop, pad + (w - pad * 2) * progress, progressTop + progressH),
+            RectF(
+                progressRect.left, progressTop,
+                progressRect.left + progressRect.width() * progress, progressTop + progressH
+            ),
             progressH / 2f, progressH / 2f, fillPaint
         )
+        // Ползунок прогресса
+        val thumbX = progressRect.left + progressRect.width() * progress
+        canvas.drawCircle(thumbX, progressTop + progressH / 2f, dp(7f), fillPaint)
 
         // Времена
         textSmallPaint.textSize = dp(10f)
-        canvas.drawText(formatTime(positionMs), pad, dp(74f), textSmallPaint)
+        canvas.drawText(formatTime(positionMs), pad, dp(104f), textSmallPaint)
         val durText = formatTime(durationMs)
         canvas.drawText(
             durText,
             w - pad - textSmallPaint.measureText(durText),
-            dp(74f),
+            dp(104f),
             textSmallPaint
         )
 
         // --- Кнопки управления ---
-        val cy = dp(104f)
+        val cy = dp(134f)
         val btnR = dp(15f)
         val playR = dp(21f)
         val btnGap = dp(56f)
@@ -293,7 +356,6 @@ class PlayerView(
         canvas.drawCircle(playRect.centerX(), playRect.centerY(), playR, fillPaint)
         iconPaint.color = Color.WHITE
         if (isPlaying) {
-            // Пауза: два прямоугольника
             val bw = dp(4f)
             val bh = dp(12f)
             canvas.drawRect(
@@ -305,7 +367,6 @@ class PlayerView(
                 playRect.centerX() + dp(1f) + bw, playRect.centerY() + bh / 2f, iconPaint
             )
         } else {
-            // Треугольник
             val path = Path()
             val cx = playRect.centerX() + dp(1.5f)
             val cyy = playRect.centerY()
@@ -317,7 +378,7 @@ class PlayerView(
         }
 
         // --- Громкость (1..500%) ---
-        val volLabelY = dp(138f)
+        val volLabelY = dp(168f)
         textSmallPaint.textSize = dp(11f)
         textSmallPaint.color = TEXT_DIM
         canvas.drawText("Громкость", pad, volLabelY, textSmallPaint)
@@ -325,19 +386,14 @@ class PlayerView(
         val volText = "$volumePercent%"
         textPaint.textSize = dp(13f)
         textPaint.color = if (volumePercent > 100) ACCENT else TEXT
-        canvas.drawText(
-            volText,
-            w - pad - textPaint.measureText(volText),
-            volLabelY,
-            textPaint
-        )
+        canvas.drawText(volText, w - pad - textPaint.measureText(volText), volLabelY, textPaint)
 
-        val sliderY = dp(154f)
-        sliderRect = RectF(pad, sliderY - dp(9f), w - pad, sliderY + dp(9f))
-        drawSlider(canvas, sliderRect, sliderY, percentToRatio(volumePercent))
+        val volSliderY = dp(184f)
+        sliderRect = RectF(pad, volSliderY - dp(9f), w - pad, volSliderY + dp(9f))
+        drawSlider(canvas, sliderRect, volSliderY, percentToRatio(volumePercent))
 
         // --- Басбуст (0..100 -> 0..18 дБ) ---
-        val bassLabelY = dp(178f)
+        val bassLabelY = dp(208f)
         textSmallPaint.textSize = dp(11f)
         textSmallPaint.color = TEXT_DIM
         canvas.drawText("Бас", pad, bassLabelY, textSmallPaint)
@@ -353,12 +409,12 @@ class PlayerView(
             textPaint
         )
 
-        val bassSliderY = dp(194f)
+        val bassSliderY = dp(224f)
         bassSliderRect = RectF(pad, bassSliderY - dp(9f), w - pad, bassSliderY + dp(9f))
         drawSlider(canvas, bassSliderRect, bassSliderY, bassStrength / 100f)
 
         // --- Тумблеры ---
-        val toggleCy = dp(224f)
+        val toggleCy = dp(254f)
         val toggleH = dp(30f)
         val toggleGap = dp(6f)
         val cell = (w - pad * 2 - toggleGap * 2) / 3f
@@ -375,6 +431,83 @@ class PlayerView(
         drawToggle(canvas, soundRect, "Саунд", soundpadMode)
         drawToggle(canvas, monitorRect, "Мик", monitorEnabled)
         drawToggle(canvas, repeatRect, "Повтор", repeatEnabled)
+    }
+
+    // --- Вкладка «Эквалайзер» ---
+
+    private fun drawEqTab(canvas: Canvas, w: Float, pad: Float) {
+        // --- Пресеты (2 ряда по 3) ---
+        textSmallPaint.textSize = dp(11f)
+        textSmallPaint.color = TEXT_DIM
+        canvas.drawText("Пресеты", pad, dp(86f), textSmallPaint)
+
+        val chipH = dp(26f)
+        val chipGap = dp(5f)
+        val chipW = (w - pad * 2 - chipGap * 2) / 3f
+        val presetTop = dp(94f)
+
+        // Прямоугольники пресетов — сохраняем для hit-test.
+        val presetRects = arrayOf(
+            RectF(), RectF(), RectF(), RectF(), RectF(), RectF()
+        )
+
+        AudioPlayer.EQ_PRESETS.forEachIndexed { index, preset ->
+            val row = index / 3
+            val col = index % 3
+            val cx = pad + col * (chipW + chipGap)
+            val cy = presetTop + row * (chipH + chipGap)
+            val rect = RectF(cx, cy, cx + chipW, cy + chipH)
+            presetRects[index] = rect
+            val active = preset.low == eqLow && preset.mid == eqMid && preset.high == eqHigh
+            drawChip(canvas, rect, preset.name, active)
+        }
+        presetHitRects = presetRects
+
+        // --- Ползунки EQ ---
+        val lowLabelY = dp(168f)
+        textSmallPaint.textSize = dp(11f)
+        textSmallPaint.color = TEXT_DIM
+        canvas.drawText("Низ", pad, lowLabelY, textSmallPaint)
+
+        val lowText = formatDb(eqLow)
+        textPaint.textSize = dp(13f)
+        textPaint.color = if (eqLow != 0) ACCENT else TEXT_DIM
+        canvas.drawText(lowText, w - pad - textPaint.measureText(lowText), lowLabelY, textPaint)
+
+        val lowSliderY = dp(184f)
+        eqLowSliderRect = RectF(pad, lowSliderY - dp(9f), w - pad, lowSliderY + dp(9f))
+        drawCenteredSlider(canvas, eqLowSliderRect, lowSliderY, eqLow / MAX_EQ.toFloat())
+
+        val midLabelY = dp(208f)
+        canvas.drawText("Середина", pad, midLabelY, textSmallPaint)
+        val midText = formatDb(eqMid)
+        textPaint.color = if (eqMid != 0) ACCENT else TEXT_DIM
+        canvas.drawText(midText, w - pad - textPaint.measureText(midText), midLabelY, textPaint)
+
+        val midSliderY = dp(224f)
+        eqMidSliderRect = RectF(pad, midSliderY - dp(9f), w - pad, midSliderY + dp(9f))
+        drawCenteredSlider(canvas, eqMidSliderRect, midSliderY, eqMid / MAX_EQ.toFloat())
+
+        val highLabelY = dp(248f)
+        canvas.drawText("Верх", pad, highLabelY, textSmallPaint)
+        val highText = formatDb(eqHigh)
+        textPaint.color = if (eqHigh != 0) ACCENT else TEXT_DIM
+        canvas.drawText(highText, w - pad - textPaint.measureText(highText), highLabelY, textPaint)
+
+        val highSliderY = dp(264f)
+        eqHighSliderRect = RectF(pad, highSliderY - dp(9f), w - pad, highSliderY + dp(9f))
+        drawCenteredSlider(canvas, eqHighSliderRect, highSliderY, eqHigh / MAX_EQ.toFloat())
+
+        // --- Размах стерео ---
+        val stLabelY = dp(288f)
+        canvas.drawText("Стерео", pad, stLabelY, textSmallPaint)
+        val stText = "$stereoWidth%"
+        textPaint.color = if (stereoWidth != 100) ACCENT else TEXT_DIM
+        canvas.drawText(stText, w - pad - textPaint.measureText(stText), stLabelY, textPaint)
+
+        val stSliderY = dp(304f)
+        stereoRect = RectF(pad, stSliderY - dp(9f), w - pad, stSliderY + dp(9f))
+        drawSlider(canvas, stereoRect, stSliderY, stereoWidth / 200f)
     }
 
     /** Рисует свёрнутое состояние — маленькая плавающая иконка. */
@@ -423,6 +556,55 @@ class PlayerView(
         }
     }
 
+    private fun drawTab(canvas: Canvas, rect: RectF, label: String, active: Boolean) {
+        if (active) {
+            fillPaint.color = ACCENT
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fillPaint)
+            textPaint.color = Color.WHITE
+        } else {
+            fillPaint.color = 0xFF2A3055.toInt()
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fillPaint)
+            strokePaint.color = ACCENT_DIM
+            strokePaint.strokeWidth = dp(1.2f)
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, strokePaint)
+            textPaint.color = TEXT_DIM
+        }
+        textPaint.textSize = dp(12f)
+        textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val tw = textPaint.measureText(label)
+        canvas.drawText(
+            label,
+            rect.centerX() - tw / 2f,
+            rect.centerY() - (textPaint.ascent() + textPaint.descent()) / 2f,
+            textPaint
+        )
+    }
+
+    /** Чип с названием пресета. */
+    private fun drawChip(canvas: Canvas, rect: RectF, label: String, active: Boolean) {
+        if (active) {
+            fillPaint.color = ACCENT
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fillPaint)
+            textPaint.color = Color.WHITE
+        } else {
+            fillPaint.color = 0xFF2A3055.toInt()
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fillPaint)
+            strokePaint.color = ACCENT_DIM
+            strokePaint.strokeWidth = dp(1.2f)
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, strokePaint)
+            textPaint.color = TEXT_DIM
+        }
+        textPaint.textSize = dp(11f)
+        textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val tw = textPaint.measureText(label)
+        canvas.drawText(
+            label,
+            rect.centerX() - tw / 2f,
+            rect.centerY() - (textPaint.ascent() + textPaint.descent()) / 2f,
+            textPaint
+        )
+    }
+
     private fun drawCollapseIcon(canvas: Canvas, cx: Float, cy: Float) {
         iconPaint.color = TEXT_DIM
         iconPaint.strokeWidth = dp(2f)
@@ -452,6 +634,42 @@ class PlayerView(
         canvas.drawCircle(thumbX, y, dp(7f), fillPaint)
     }
 
+    /**
+     * Слайдер с центром в 0 (для EQ): заливка от центра в обе стороны.
+     */
+    private fun drawCenteredSlider(canvas: Canvas, rect: RectF, y: Float, ratio: Float) {
+        val r = ratio.coerceIn(-1f, 1f)
+        val cx = rect.centerX()
+        trackPaint.color = ACCENT_DIM
+        canvas.drawRoundRect(
+            rect.left, y - dp(2f),
+            rect.right, y + dp(2f),
+            dp(2f), dp(2f), trackPaint
+        )
+
+        val half = rect.width() / 2f
+        fillPaint.color = ACCENT
+        if (r >= 0f) {
+            canvas.drawRoundRect(
+                cx, y - dp(2f),
+                cx + half * r, y + dp(2f),
+                dp(2f), dp(2f), fillPaint
+            )
+        } else {
+            canvas.drawRoundRect(
+                cx + half * r, y - dp(2f),
+                cx, y + dp(2f),
+                dp(2f), dp(2f), fillPaint
+            )
+        }
+        canvas.drawCircle(cx + half * r, y, dp(7f), fillPaint)
+
+        // Нулевая отметка
+        strokePaint.color = TEXT_DIM
+        strokePaint.strokeWidth = dp(1f)
+        canvas.drawLine(cx, y - dp(6f), cx, y + dp(6f), strokePaint)
+    }
+
     private fun drawEqualizer(canvas: Canvas, cx: Float, cy: Float, h: Float) {
         val w = dp(2.2f)
         val heights = floatArrayOf(h * 0.45f, h * 0.9f, h * 0.65f)
@@ -471,7 +689,6 @@ class PlayerView(
         iconPaint.color = TEXT
         iconPaint.strokeWidth = dp(2.4f)
         val r = dp(9f)
-        // Две стрелки влево + вертикальная черта
         val path = Path()
         path.moveTo(cx + r * 0.35f, cy - r)
         path.lineTo(cx - r * 0.15f, cy)
@@ -543,15 +760,19 @@ class PlayerView(
                 downY = event.rawY
                 moved = false
                 pressedZone = zoneAt(event.x, event.y)
-                if (pressedZone == ZONE_VOL_SLIDER || pressedZone == ZONE_BASS_SLIDER) {
-                    applySlider(pressedZone, event.x)
+                when (pressedZone) {
+                    ZONE_VOL_SLIDER, ZONE_BASS_SLIDER,
+                    ZONE_EQ_LOW_SLIDER, ZONE_EQ_MID_SLIDER,
+                    ZONE_EQ_HIGH_SLIDER, ZONE_STEREO -> applySlider(pressedZone, event.x)
                 }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
                 when (pressedZone) {
-                    ZONE_VOL_SLIDER, ZONE_BASS_SLIDER -> {
+                    ZONE_VOL_SLIDER, ZONE_BASS_SLIDER,
+                    ZONE_EQ_LOW_SLIDER, ZONE_EQ_MID_SLIDER,
+                    ZONE_EQ_HIGH_SLIDER, ZONE_STEREO -> {
                         applySlider(pressedZone, event.x)
                         return true
                     }
@@ -577,8 +798,9 @@ class PlayerView(
                 pressedZone = ZONE_NONE
                 if (!moved && zone != ZONE_NONE) {
                     performClick()
-                    handleTap(zone)
+                    handleTap(zone, event.x)
                 }
+                pressedPreset = -1
                 return true
             }
 
@@ -593,28 +815,50 @@ class PlayerView(
     /** Определяет зону нажатия по координатам. */
     private fun zoneAt(x: Float, y: Float): Int {
         if (collapsed) return ZONE_BUBBLE
-        return when {
-            closeRect.contains(x, y) -> ZONE_CLOSE
-            collapseRect.contains(x, y) -> ZONE_COLLAPSE
-            prevRect.contains(x, y) -> ZONE_PREV
-            playRect.contains(x, y) -> ZONE_PLAY
-            nextRect.contains(x, y) -> ZONE_NEXT
-            soundRect.contains(x, y) -> ZONE_SOUND
-            monitorRect.contains(x, y) -> ZONE_MONITOR
-            repeatRect.contains(x, y) -> ZONE_LOOP
-            sliderRect.contains(x, y) -> ZONE_VOL_SLIDER
-            bassSliderRect.contains(x, y) -> ZONE_BASS_SLIDER
-            headerRect.contains(x, y) -> ZONE_HEADER
-            else -> ZONE_NONE
+        if (closeRect.contains(x, y)) return ZONE_CLOSE
+        if (collapseRect.contains(x, y)) return ZONE_COLLAPSE
+        if (tabPlayerRect.contains(x, y)) return ZONE_TAB_PLAYER
+        if (tabEqRect.contains(x, y)) return ZONE_TAB_EQ
+        if (tab == TAB_EQ) {
+            if (eqLowSliderRect.contains(x, y)) return ZONE_EQ_LOW_SLIDER
+            if (eqMidSliderRect.contains(x, y)) return ZONE_EQ_MID_SLIDER
+            if (eqHighSliderRect.contains(x, y)) return ZONE_EQ_HIGH_SLIDER
+            if (stereoRect.contains(x, y)) return ZONE_STEREO
+            presetHitRects.forEachIndexed { index, rect ->
+                if (rect.contains(x, y)) {
+                    pressedPreset = index
+                    return ZONE_EQ_PRESET
+                }
+            }
+            return ZONE_NONE
         }
+        if (prevRect.contains(x, y)) return ZONE_PREV
+        if (playRect.contains(x, y)) return ZONE_PLAY
+        if (nextRect.contains(x, y)) return ZONE_NEXT
+        if (soundRect.contains(x, y)) return ZONE_SOUND
+        if (monitorRect.contains(x, y)) return ZONE_MONITOR
+        if (repeatRect.contains(x, y)) return ZONE_LOOP
+        if (sliderRect.contains(x, y)) return ZONE_VOL_SLIDER
+        if (bassSliderRect.contains(x, y)) return ZONE_BASS_SLIDER
+        if (progressRect.contains(x, y)) return ZONE_PROGRESS
+        if (headerRect.contains(x, y)) return ZONE_HEADER
+        return ZONE_NONE
     }
 
     /** Действие по тапу. */
-    private fun handleTap(zone: Int) {
+    private fun handleTap(zone: Int, x: Float) {
         when (zone) {
             ZONE_BUBBLE -> onToggleExpand()
             ZONE_COLLAPSE -> onToggleExpand()
             ZONE_CLOSE -> onClose()
+            ZONE_TAB_PLAYER -> {
+                tab = TAB_PLAYER
+                invalidate()
+            }
+            ZONE_TAB_EQ -> {
+                tab = TAB_EQ
+                invalidate()
+            }
             ZONE_PREV -> player.previous()
             ZONE_PLAY -> {
                 player.toggle()
@@ -637,28 +881,97 @@ class PlayerView(
                 player.setRepeat(repeatEnabled)
                 invalidate()
             }
+            ZONE_PROGRESS -> {
+                // Перемотка тапом по полосе прогресса.
+                val r = progressRect
+                if (r.width() > 0 && durationMs > 0) {
+                    val ratio = ((x - r.left) / r.width()).coerceIn(0f, 1f)
+                    player.seekTo(ratio * durationMs / 1000f)
+                }
+            }
+            ZONE_EQ_PRESET -> {
+                val preset = AudioPlayer.EQ_PRESETS.getOrNull(pressedPreset) ?: return
+                player.setEq(preset.low, preset.mid, preset.high)
+                eqLow = preset.low
+                eqMid = preset.mid
+                eqHigh = preset.high
+                invalidate()
+            }
+            ZONE_STEREO -> {
+                invalidate()
+            }
         }
     }
 
     /** Применяет значение слайдера. */
     private fun applySlider(zone: Int, x: Float) {
-        if (zone == ZONE_VOL_SLIDER) {
-            val ratio = ((x - sliderRect.left) / sliderRect.width()).coerceIn(0f, 1f)
-            val pct = ratioToPercent(ratio)
-            if (pct != volumePercent) {
-                volumePercent = pct
-                player.setVolumePercent(pct)
-                invalidate()
+        when (zone) {
+            ZONE_VOL_SLIDER -> {
+                val ratio = ((x - sliderRect.left) / sliderRect.width()).coerceIn(0f, 1f)
+                val pct = ratioToPercent(ratio)
+                if (pct != volumePercent) {
+                    volumePercent = pct
+                    player.setVolumePercent(pct)
+                    invalidate()
+                }
             }
-        } else if (zone == ZONE_BASS_SLIDER) {
-            val ratio = ((x - bassSliderRect.left) / bassSliderRect.width()).coerceIn(0f, 1f)
-            val strength = (ratio * MAX_BASS_STRENGTH).roundToInt().coerceIn(0, MAX_BASS_STRENGTH)
-            if (strength != bassStrength) {
-                bassStrength = strength
-                player.setBassBoost(strength > 0, strength)
-                invalidate()
+            ZONE_BASS_SLIDER -> {
+                val ratio = ((x - bassSliderRect.left) / bassSliderRect.width()).coerceIn(0f, 1f)
+                val strength = (ratio * MAX_BASS_STRENGTH).roundToInt().coerceIn(0, MAX_BASS_STRENGTH)
+                if (strength != bassStrength) {
+                    bassStrength = strength
+                    player.setBassBoost(strength > 0, strength)
+                    invalidate()
+                }
+            }
+            ZONE_EQ_LOW_SLIDER -> {
+                val v = centeredRatioToEq(x, eqLowSliderRect)
+                if (v != eqLow) {
+                    eqLow = v
+                    pushEq()
+                }
+            }
+            ZONE_EQ_MID_SLIDER -> {
+                val v = centeredRatioToEq(x, eqMidSliderRect)
+                if (v != eqMid) {
+                    eqMid = v
+                    pushEq()
+                }
+            }
+            ZONE_EQ_HIGH_SLIDER -> {
+                val v = centeredRatioToEq(x, eqHighSliderRect)
+                if (v != eqHigh) {
+                    eqHigh = v
+                    pushEq()
+                }
+            }
+            ZONE_STEREO -> {
+                val ratio = ((x - stereoRect.left) / stereoRect.width()).coerceIn(0f, 1f)
+                val v = (ratio * 200f).roundToInt().coerceIn(0, 200)
+                if (v != stereoWidth) {
+                    stereoWidth = v
+                    player.setStereoWidth(v)
+                    invalidate()
+                }
             }
         }
+    }
+
+    /** Отправляет текущие значения EQ в Rust-ядро. */
+    private fun pushEq() {
+        player.setEq(eqLow, eqMid, eqHigh)
+        invalidate()
+    }
+
+    /**
+     * Позиция слайдера с центром в нуле -> значение EQ (в десятых долях дБ).
+     *
+     * Центр слайдера = 0 дБ, край = ±12 дБ.
+     */
+    private fun centeredRatioToEq(x: Float, rect: RectF): Int {
+        if (rect.width() <= 0f) return 0
+        val ratio = ((x - rect.centerX()) / (rect.width() / 2f)).coerceIn(-1f, 1f)
+        return (ratio * MAX_EQ).roundToInt().coerceIn(-MAX_EQ, MAX_EQ)
     }
 
     override fun performClick(): Boolean {
@@ -691,12 +1004,26 @@ class PlayerView(
         }
     }
 
+    /** Форматирует значение EQ: «+3.5 дБ» / «-2.0 дБ». */
+    private fun formatDb(tenths: Int): String {
+        val db = tenths / 10f
+        return if (tenths > 0) {
+            String.format("+%.1f дБ", db)
+        } else {
+            String.format("%.1f дБ", db)
+        }
+    }
+
     /** Обновляет внешнее состояние (например, после смены трека). */
     fun syncState() {
         bassStrength = player.bassStrength
         volumePercent = player.volumePercent()
         soundpadMode = player.mode == AudioPlayer.MODE_SOUND
         repeatEnabled = player.isRepeatEnabled()
+        eqLow = player.eqLow
+        eqMid = player.eqMid
+        eqHigh = player.eqHigh
+        stereoWidth = player.stereoWidth
         invalidate()
     }
 

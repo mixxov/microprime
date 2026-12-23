@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.microprime.app.data.Prefs
+import com.microprime.app.floating.AudioPlayer
 import com.microprime.app.rust.MicroPrimeNative
 import com.microprime.app.ui.theme.MicroPrimeTheme
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +84,24 @@ data class AppEntry(
     val icon: ImageVector,
 )
 
+/** Пресет эквалайзера: значения в десятых долях дБ. */
+data class EqPreset(
+    val name: String,
+    val low: Int,
+    val mid: Int,
+    val high: Int,
+)
+
+/** Доступные пресеты эквалайзера. */
+private val EQ_PRESETS = listOf(
+    EqPreset("Плоский", 0, 0, 0),
+    EqPreset("Бас", 80, -20, 20),
+    EqPreset("Вокал", -30, 70, 40),
+    EqPreset("Воздух", -20, 10, 90),
+    EqPreset("Рок", 60, 20, 50),
+    EqPreset("Ночь", 40, 30, -50),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SetupScreen(
@@ -119,6 +140,14 @@ private fun SetupScreen(
             }
         }
     }
+
+    // --- Настройки звука (DSP) ---
+    var volume by remember { mutableStateOf(prefs.volumePercent) }
+    var bass by remember { mutableStateOf(prefs.bassStrength) }
+    var eqLow by remember { mutableStateOf(prefs.eqLow) }
+    var eqMid by remember { mutableStateOf(prefs.eqMid) }
+    var eqHigh by remember { mutableStateOf(prefs.eqHigh) }
+    var stereo by remember { mutableStateOf(prefs.stereoWidth) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -173,9 +202,25 @@ private fun SetupScreen(
                     onClick = {
                         prefs.setTargetApps(selectedApps)
                         prefs.setTracks(selectedTracks)
+
+                        // Сохраняем настройки DSP.
+                        prefs.volumePercent = volume
+                        prefs.bassStrength = bass
+                        prefs.bassEnabled = bass > 0
+                        prefs.eqLow = eqLow
+                        prefs.eqMid = eqMid
+                        prefs.eqHigh = eqHigh
+                        prefs.stereoWidth = stereo
+
+                        // Применяем к живому ядру, если оно доступно.
                         if (MicroPrimeNative.isAvailable) {
                             MicroPrimeNative.setPlaylist(selectedTracks.toTypedArray())
+                            MicroPrimeNative.setVolumePercent(volume)
+                            MicroPrimeNative.setBassBoost(bass > 0, bass)
+                            MicroPrimeNative.setEq(eqLow, eqMid, eqHigh)
+                            MicroPrimeNative.setStereoWidth(stereo)
                         }
+
                         if (selectedTracks.isEmpty()) {
                             message = "Выбери хотя бы один трек"
                         } else {
@@ -217,6 +262,12 @@ private fun SetupScreen(
                     text = { Text("Музыка") },
                     icon = { Icon(Icons.Filled.MusicNote, null) },
                 )
+                Tab(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    text = { Text("Звук") },
+                    icon = { Icon(Icons.Filled.Tune, null) },
+                )
             }
 
             when (tab) {
@@ -235,7 +286,7 @@ private fun SetupScreen(
                         }
                     },
                 )
-                else -> MusicTab(
+                1 -> MusicTab(
                     tracks = tracks,
                     loading = loading,
                     selected = selectedTracks,
@@ -246,6 +297,22 @@ private fun SetupScreen(
                             selectedTracks + path
                         }
                     },
+                )
+                else -> SoundTab(
+                    volume = volume,
+                    onVolumeChange = { volume = it },
+                    bass = bass,
+                    onBassChange = { bass = it },
+                    eqLow = eqLow,
+                    eqMid = eqMid,
+                    eqHigh = eqHigh,
+                    onEqChange = { l, m, h ->
+                        eqLow = l
+                        eqMid = m
+                        eqHigh = h
+                    },
+                    stereo = stereo,
+                    onStereoChange = { stereo = it },
                 )
             }
         }
@@ -340,6 +407,203 @@ private fun MusicTab(
                 onClick = { onToggle(track.path) },
             )
         }
+    }
+}
+
+@Composable
+private fun SoundTab(
+    volume: Int,
+    onVolumeChange: (Int) -> Unit,
+    bass: Int,
+    onBassChange: (Int) -> Unit,
+    eqLow: Int,
+    eqMid: Int,
+    eqHigh: Int,
+    onEqChange: (Int, Int, Int) -> Unit,
+    stereo: Int,
+    onStereoChange: (Int) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        // --- Громкость 1..500% ---
+        SectionTitle("Громкость", "$volume%")
+        Slider(
+            value = volume.toFloat(),
+            onValueChange = { onVolumeChange(it.toInt()) },
+            valueRange = 1f..500f,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "100% — обычный уровень. Выше — усиление в DSP с компрессором.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        // --- Басбуст 0..18 дБ ---
+        val bassDb = bass * 18 / 100f
+        SectionTitle("Басбуст", String.format("+%.1f дБ", bassDb))
+        Slider(
+            value = bass.toFloat(),
+            onValueChange = { onBassChange(it.toInt()) },
+            valueRange = 0f..100f,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        // --- Пресеты EQ ---
+        SectionTitle("Эквалайзер", "")
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            EQ_PRESETS.take(3).forEach { preset ->
+                EqPresetChip(
+                    preset = preset,
+                    active = preset.low == eqLow && preset.mid == eqMid && preset.high == eqHigh,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onEqChange(preset.low, preset.mid, preset.high) },
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            EQ_PRESETS.drop(3).forEach { preset ->
+                EqPresetChip(
+                    preset = preset,
+                    active = preset.low == eqLow && preset.mid == eqMid && preset.high == eqHigh,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onEqChange(preset.low, preset.mid, preset.high) },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // --- Ползунки EQ ---
+        EqSliderRow("Низ", eqLow) { onEqChange(it, eqMid, eqHigh) }
+        EqSliderRow("Середина", eqMid) { onEqChange(eqLow, it, eqHigh) }
+        EqSliderRow("Верх", eqHigh) { onEqChange(eqLow, eqMid, it) }
+
+        Spacer(Modifier.height(18.dp))
+
+        // --- Размах стерео ---
+        SectionTitle("Ширина стерео", "$stereo%")
+        Slider(
+            value = stereo.toFloat(),
+            onValueChange = { onStereoChange(it.toInt()) },
+            valueRange = 0f..200f,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "0% — моно, 100% — исходный, 200% — вдвое шире.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** Заголовок секции с правым значением. */
+@Composable
+private fun SectionTitle(title: String, value: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        if (value.isNotEmpty()) {
+            Text(
+                value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+/** Чип пресета эквалайзера. */
+@Composable
+private fun EqPresetChip(
+    preset: EqPreset,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (active) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceVariant
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            preset.name,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Ползунок EQ с центром в нуле (от -12 до +12 дБ). */
+@Composable
+private fun EqSliderRow(
+    title: String,
+    value: Int,
+    onChange: (Int) -> Unit,
+) {
+    val db = value / 10f
+    val label = if (value > 0) String.format("+%.1f дБ", db) else String.format("%.1f дБ", db)
+
+    Column(Modifier.padding(bottom = 8.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (value != 0) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.toInt()) },
+            valueRange = -120f..120f,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

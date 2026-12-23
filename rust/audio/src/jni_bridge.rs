@@ -246,3 +246,121 @@ pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_hasCore(
 ) -> jboolean {
     1
 }
+
+/// `MicroPrimeNative.setEq(int low, int mid, int high)` -> void
+///
+/// Значения в десятых долях дБ (-120..120).
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setEq(
+    _env: JNIEnv,
+    _class: JClass,
+    low: jint,
+    mid: jint,
+    high: jint,
+) {
+    player().set_eq(low, mid, high);
+}
+
+/// `MicroPrimeNative.getEqLow()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getEqLow(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().eq_low_db()
+}
+
+/// `MicroPrimeNative.getEqMid()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getEqMid(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().eq_mid_db()
+}
+
+/// `MicroPrimeNative.getEqHigh()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getEqHigh(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().eq_high_db()
+}
+
+/// `MicroPrimeNative.setStereoWidth(int percent)` -> void
+///
+/// 0 — моно, 100 — исходный, 200 — вдвое шире.
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setStereoWidth(
+    _env: JNIEnv,
+    _class: JClass,
+    percent: jint,
+) {
+    player().set_stereo_width(percent);
+}
+
+/// `MicroPrimeNative.getStereoWidth()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getStereoWidth(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().stereo_width()
+}
+
+/// `MicroPrimeNative.getTrackTitle()` -> String
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getTrackTitle(
+    env: JNIEnv,
+    _class: JClass,
+) -> jni::sys::jstring {
+    let title = player().track_meta().title;
+    env.new_string(title)
+        .unwrap_or_else(|_| env.new_string("").expect("jstring"))
+        .into_raw()
+}
+
+/// `MicroPrimeNative.getTrackArtist()` -> String
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getTrackArtist(
+    env: JNIEnv,
+    _class: JClass,
+) -> jni::sys::jstring {
+    let artist = player().track_meta().artist;
+    env.new_string(artist)
+        .unwrap_or_else(|_| env.new_string("").expect("jstring"))
+        .into_raw()
+}
+
+/// `MicroPrimeNative.getTrackAlbum()` -> String
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getTrackAlbum(
+    env: JNIEnv,
+    _class: JClass,
+) -> jni::sys::jstring {
+    let album = player().track_meta().album;
+    env.new_string(album)
+        .unwrap_or_else(|_| env.new_string("").expect("jstring"))
+        .into_raw()
+}
+
+/// `MicroPrimeNative.getBassStrength()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getBassStrength(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().bass_strength()
+}
+
+/// `MicroPrimeNative.setBassStrength(int strength)` -> void
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setBassStrength(
+    _env: JNIEnv,
+    _class: JClass,
+    strength: jint,
+) {
+    let enabled = player().is_bass_enabled() || strength > 0;
+    player().set_bass_boost(enabled, strength);
+}

@@ -27,9 +27,9 @@ class FloatingWindow(
 ) {
     companion object {
         // Ширина раскрытого окна в dp.
-        private const val WIDTH_DP = 300f
+        private const val WIDTH_DP = 320f
         // Высота раскрытого окна в dp.
-        private const val HEIGHT_DP = 268f
+        private const val HEIGHT_DP = 330f
         // Размер свёрнутой иконки в dp.
         private const val BUBBLE_DP = 56f
     }

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
@@ -94,6 +95,13 @@ class MicMonitor(private val context: Context) {
         } catch (t: Throwable) {
             null
         }
+        // Акустическое эхоподавление, наоборот, ВКЛЮЧАЕМ: без него звук из
+        // динамика попадает обратно в микрофон и пользователь слышит «вой».
+        val aec = try {
+            AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.enabled = true }
+        } catch (t: Throwable) {
+            null
+        }
 
         try {
             rec.startRecording()
@@ -135,6 +143,7 @@ class MicMonitor(private val context: Context) {
         // Держим ссылки на эффекты, чтобы GC их не собрал.
         agc?.let { }
         ns?.let { }
+        aec?.let { }
 
         return true
     }

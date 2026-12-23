@@ -36,6 +36,26 @@ class AudioPlayer {
         const val MODE_SOUND = 0
         /** Обычный режим — музыка только в динамик, для себя. */
         const val MODE_NORMAL = 1
+
+        // --- Пресеты эквалайзера ---
+
+        /** Плоский звук — без изменений. */
+        val EQ_FLAT = EqPreset("Плоский", 0, 0, 0)
+
+        /** Бас — для танцевальной музыки. */
+        val EQ_BASS = EqPreset("Бас", 80, -20, 20)
+
+        /** Вокал — подчёркивает середину, убирает «бух». */
+        val EQ_VOCAL = EqPreset("Вокал", -30, 70, 40)
+
+        /** «Воздух» — кристальный верх. */
+        val EQ_AIR = EqPreset("Воздух", -20, 10, 90)
+
+        /** Rock — ритм-секция вперёд. */
+        val EQ_ROCK = EqPreset("Рок", 60, 20, 50)
+
+        /** Все доступные пресеты. */
+        val EQ_PRESETS = listOf(EQ_FLAT, EQ_BASS, EQ_VOCAL, EQ_AIR, EQ_ROCK)
     }
 
     private var track: AudioTrack? = null
@@ -256,9 +276,80 @@ class AudioPlayer {
     var bassStrength: Int = 0
         private set
 
+    // --- 3-полосный EQ (значения в десятых долях дБ) ---
+
+    @Volatile
+    var eqLow: Int = 0
+        private set
+
+    @Volatile
+    var eqMid: Int = 0
+        private set
+
+    @Volatile
+    var eqHigh: Int = 0
+        private set
+
+    /** Размах стерео (0 — моно, 100 — исходный, 200 — вдвое шире). */
+    @Volatile
+    var stereoWidth: Int = 100
+        private set
+
+    /**
+     * Устанавливает 3-полосный эквалайзер.
+     *
+     * Значения — в десятых долях дБ (диапазон -120..120, т.е. ±12 дБ).
+     */
+    fun setEq(low: Int, mid: Int, high: Int) {
+        eqLow = low.coerceIn(-120, 120)
+        eqMid = mid.coerceIn(-120, 120)
+        eqHigh = high.coerceIn(-120, 120)
+        if (coreReady) MicroPrimeNative.setEq(eqLow, eqMid, eqHigh)
+        onSettingsChanged?.invoke()
+    }
+
+    /** Размах стерео: 0 — моно, 100 — исходный, 200 — вдвое шире. */
+    fun setStereoWidth(percent: Int) {
+        stereoWidth = percent.coerceIn(0, 200)
+        if (coreReady) MicroPrimeNative.setStereoWidth(stereoWidth)
+        onSettingsChanged?.invoke()
+    }
+
+    /** Название трека из тегов (если декодер его прочитал). */
+    fun trackTitle(): String = if (coreReady) {
+        MicroPrimeNative.getTrackTitle().trim()
+    } else {
+        ""
+    }
+
+    /** Исполнитель из тегов. */
+    fun trackArtist(): String = if (coreReady) {
+        MicroPrimeNative.getTrackArtist().trim()
+    } else {
+        ""
+    }
+
+    /** Альбом из тегов. */
+    fun trackAlbum(): String = if (coreReady) {
+        MicroPrimeNative.getTrackAlbum().trim()
+    } else {
+        ""
+    }
+
+    /** Готовые пресеты эквалайзера (названия и значения в десятых долях дБ). */
+    data class EqPreset(
+        val name: String,
+        val low: Int,
+        val mid: Int,
+        val high: Int,
+    )
+
     /** Главный цикл: читает PCM из Rust и пишет в AudioTrack. */
     private fun renderLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+
+        // Счётчик пустых чтений — отличает «конец трека» от «данные не подъехали».
+        var emptyReads = 0
 
         while (running) {
             // AudioTrack может быть пересоздан (смена режима, следующий трек) —
@@ -291,8 +382,21 @@ class AudioPlayer {
                 continue
             }
             if (pcm.isEmpty()) {
-                // Трек закончился. Если включён повтор — крутим по кругу,
-                // иначе — останавливаемся на последнем треке.
+                // Пустой блок. При потоковом декодировании это либо конец
+                // трека, либо данные ещё не подъехали — даём декодеру время.
+                emptyReads++
+                if (emptyReads < 8) {
+                    try {
+                        Thread.sleep(120)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+                emptyReads = 0
+
+                // Трек действительно закончился. Если включён повтор — крутим
+                // по кругу, иначе — останавливаемся.
                 if (!repeat || trackCount <= 0) {
                     running = false
                     break
@@ -314,6 +418,7 @@ class AudioPlayer {
                 }
                 continue
             }
+            emptyReads = 0
 
             try {
                 t.write(pcm, 0, pcm.size)
