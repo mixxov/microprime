@@ -90,6 +90,10 @@ class PlayerView(
         private const val ZONE_EQ_MID_SLIDER = 22
         private const val ZONE_EQ_HIGH_SLIDER = 23
         private const val ZONE_SETTINGS = 24
+        private const val ZONE_VOL_PRESET = 25
+
+        /** Быстрые пресеты громкости (в процентах). */
+        private val VOL_PRESETS = intArrayOf(100, 200, 300, 500)
     }
 
     private val density = resources.displayMetrics.density
@@ -178,6 +182,12 @@ class PlayerView(
     private var eqMidSliderRect = RectF()
     private var eqHighSliderRect = RectF()
     private var stereoRect = RectF()
+
+    /** Прямоугольники быстрых пресетов громкости. */
+    private val volPresetRects = Array(4) { RectF() }
+
+    /** Индекс нажатого пресета громкости (-1 — не нажат). */
+    private var pressedVolPreset = -1
 
     /** Прямоугольники чипов пресетов (индекс = номер пресета). */
     private var presetHitRects: Array<RectF> = arrayOf(
@@ -445,6 +455,20 @@ class PlayerView(
         drawToggle(canvas, soundRect, "Саунд", soundpadMode)
         drawToggle(canvas, monitorRect, "Мик", monitorEnabled)
         drawToggle(canvas, repeatRect, "Повтор", repeatEnabled)
+
+        // --- Быстрые пресеты громкости ---
+        // Чаще всего нужно одно из четырёх значений — не тянуть ползунок.
+        val presetH = dp(24f)
+        val presetGap = dp(5f)
+        val presetW = (w - pad * 2 - presetGap * 3) / 4f
+        val presetTop = dp(282f)
+
+        VOL_PRESETS.forEachIndexed { index, value ->
+            val x = pad + index * (presetW + presetGap)
+            val rect = RectF(x, presetTop, x + presetW, presetTop + presetH)
+            volPresetRects[index] = rect
+            drawChip(canvas, rect, "$value%", volumePercent == value)
+        }
     }
 
     // --- Вкладка «Эквалайзер» ---
@@ -867,11 +891,13 @@ class PlayerView(
                     handleTap(zone, event.x)
                 }
                 pressedPreset = -1
+                pressedVolPreset = -1
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 pressedZone = ZONE_NONE
+                pressedVolPreset = -1
                 return true
             }
         }
@@ -905,6 +931,12 @@ class PlayerView(
         if (soundRect.contains(x, y)) return ZONE_SOUND
         if (monitorRect.contains(x, y)) return ZONE_MONITOR
         if (repeatRect.contains(x, y)) return ZONE_LOOP
+        volPresetRects.forEachIndexed { index, rect ->
+            if (rect.contains(x, y)) {
+                pressedVolPreset = index
+                return ZONE_VOL_PRESET
+            }
+        }
         if (sliderRect.contains(x, y)) return ZONE_VOL_SLIDER
         if (bassSliderRect.contains(x, y)) return ZONE_BASS_SLIDER
         if (progressRect.contains(x, y)) return ZONE_PROGRESS
@@ -964,6 +996,14 @@ class PlayerView(
                 eqMid = preset.mid
                 eqHigh = preset.high
                 invalidate()
+            }
+            ZONE_VOL_PRESET -> {
+                val value = VOL_PRESETS.getOrNull(pressedVolPreset) ?: return
+                if (value != volumePercent) {
+                    volumePercent = value
+                    player.setVolumePercent(value)
+                    invalidate()
+                }
             }
             ZONE_STEREO -> {
                 invalidate()

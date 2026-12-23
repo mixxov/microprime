@@ -137,10 +137,27 @@ class AudioPlayer {
         val ok = MicroPrimeNative.loadTrack(index)
         if (ok) {
             currentIndex = index
-            buildTrack()
+            // AudioTrack НЕ пересоздаём: пересоздание даёт щелчок и
+            // ~200 мс провала звука на каждой смене трека. Новый трек
+            // просто пишется в тот же буфер.
+            ensureTrack()
             onTrackChanged?.invoke(index)
         }
         return ok
+    }
+
+    /**
+     * Создаёт AudioTrack, только если его ещё нет или он сломан.
+     *
+     * Пересоздание нужно лишь при смене режима звука (обычный / саундпад),
+     * потому что там меняются `AudioAttributes` — а это свойство трека.
+     */
+    private fun ensureTrack() {
+        val existing = track
+        if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED) {
+            return
+        }
+        buildTrack()
     }
 
     /** Создаёт AudioTrack с нужным режимом. */
