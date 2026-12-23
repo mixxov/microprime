@@ -40,12 +40,19 @@ const ATTACK_UP: f32 = 0.35;
 /// Насколько быстро усиление падает (за блок).
 const ATTACK_DOWN: f32 = 0.6;
 
+/// Сколько фреймов в начале сеанса пропускаем.
+///
+/// Считается в фреймах, а не в блоках: размер блока может быть
+/// любым, а «щелчок» старта — это первые миллисекунды сигнала.
+/// 256 фреймов при 44.1 кГц — примерно 6 мс.
+const WARMUP_FRAMES: usize = 256;
+
 /// Нормализатор громкости микрофона.
 pub struct MicNormalizer {
     /// Текущее усиление.
     gain: f32,
-    /// Сколько блоков прошло (для мягкого старта).
-    warmup: u32,
+    /// Сколько фреймов прошло (для мягкого старта).
+    warmup: usize,
 }
 
 impl MicNormalizer {
@@ -73,19 +80,25 @@ impl MicNormalizer {
             return;
         }
 
+        // Первые фреймы пропускаем: они содержат «щелчок» старта
+        // и приводят к выбросу усиления. Сигнал при этом не
+        // изменяется — просто не усиливается.
+        let frames = buf.len() / 2;
+        let skip = WARMUP_FRAMES.saturating_sub(self.warmup).min(frames);
+        if skip > 0 {
+            self.warmup += skip;
+            if skip == frames {
+                return;
+            }
+        }
+
         // RMS блока.
+        let active = &buf[skip * 2..];
         let mut sum = 0f64;
-        for s in buf.iter() {
+        for s in active.iter() {
             sum += (*s as f64) * (*s as f64);
         }
-        let rms = (sum / buf.len() as f64).sqrt() as f32;
-
-        // Первые блоки пропускаем: они часто содержат «щелчок» старта
-        // и приводят к выбросу усиления.
-        if self.warmup < 3 {
-            self.warmup += 1;
-            return;
-        }
+        let rms = (sum / active.len() as f64).sqrt() as f32;
 
         // Тишина — усиление не трогаем, иначе поднимем собственный шум.
         if rms < 0.0008 {
@@ -103,7 +116,7 @@ impl MicNormalizer {
         }
         self.gain = self.gain.clamp(MIN_GAIN, MAX_GAIN);
 
-        for s in buf.iter_mut() {
+        for s in buf[skip * 2..].iter_mut() {
             *s *= self.gain;
         }
     }

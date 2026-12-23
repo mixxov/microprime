@@ -733,6 +733,10 @@ impl Player {
     /// Обрабатывает PCM с микрофона: нормализация + гейн + басбуст.
     /// Используется для мониторинга «как слышат другие».
     ///
+    /// Вход — **моно** (как отдаёт `AudioRecord` в моно-режиме).
+    /// DSP в ядре работает со стерео, поэтому сигнал разворачивается в
+    /// два канала, обрабатывается и снова сводится в моно.
+    ///
     /// Компрессор и EQ здесь отключены: для мониторинга важна честность
     /// сигнала, а не «продавливание» громкости.
     ///
@@ -751,17 +755,31 @@ impl Player {
             self.bass_strength.load(Ordering::Relaxed),
         );
 
-        let mut buf: Vec<f32> = input.iter().map(|&s| s as f32 / 32767.0).collect();
+        // Моно -> стерео (дублируем в оба канала).
+        let mut stereo: Vec<f32> = Vec::with_capacity(input.len() * 2);
+        for &s in input {
+            let v = s as f32 / 32767.0;
+            stereo.push(v);
+            stereo.push(v);
+        }
 
         // Нормализация громкости: тихий голос поднимается до слышимого.
         if let Ok(mut norm) = self.mic_normalizer.lock() {
-            norm.process(&mut buf);
+            norm.process(&mut stereo);
         }
 
-        dsp.process_buffer(&mut buf);
-        buf.into_iter()
-            .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
-            .collect()
+        dsp.process_buffer(&mut stereo);
+
+        // Стерео -> моно (берём среднее каналов — они идентичны после
+        // развёртки, но фильтры могут слегка различать их по фазе).
+        let mut out = Vec::with_capacity(stereo.len() / 2);
+        let mut i = 0;
+        while i + 1 < stereo.len() {
+            let v = (stereo[i] + stereo[i + 1]) * 0.5;
+            out.push((v.clamp(-1.0, 1.0) * 32767.0) as i16);
+            i += 2;
+        }
+        out
     }
 }
 
@@ -887,6 +905,50 @@ mod tests {
         let input: Vec<i16> = (0..256).map(|i| (i as f32 * 100.0) as i16).collect();
         let out = p.process_mic_pcm(&input);
         assert_eq!(out.len(), input.len());
+    }
+
+    #[test]
+    fn mic_pcm_preserves_length_and_range() {
+        let p = Player::new();
+        p.set_volume_percent(500);
+        // Синусоида средней громкости.
+        let input: Vec<i16> = (0..2048)
+            .map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16)
+            .collect();
+        let out = p.process_mic_pcm(&input);
+
+        assert_eq!(out.len(), input.len(), "длина не должна меняться");
+        assert!(
+            out.iter()
+                .all(|s| (*s as i32) >= -32768 && (*s as i32) <= 32767),
+            "выход должен помещаться в i16"
+        );
+    }
+
+    #[test]
+    fn mic_pcm_amplifies_quiet_signal() {
+        let p = Player::new();
+        p.set_volume_percent(100);
+        // Тихий сигнал (RMS ~0.01).
+        let input: Vec<i16> = (0..4096)
+            .map(|i| ((i as f32 * 0.02).sin() * 300.0) as i16)
+            .collect();
+
+        let rms = |buf: &[i16]| -> f64 {
+            let sum: f64 = buf.iter().map(|s| (*s as f64) * (*s as f64)).sum();
+            (sum / buf.len() as f64).sqrt()
+        };
+
+        let before = rms(&input);
+        let out = p.process_mic_pcm(&input);
+        let after = rms(&out);
+
+        assert!(
+            after > before * 1.5,
+            "AGC должен усилить тихий сигнал: {} -> {}",
+            before,
+            after
+        );
     }
 
     #[test]

@@ -133,7 +133,7 @@ class MicMonitor(private val context: Context) {
                 if (read > 0) {
                     errorCount = 0
                     val input = buf.copyOf(read)
-                    // Обработка в Rust: гейн + басбуст + лимитер.
+                    // Обработка в Rust: AGC + гейн + басбуст.
                     val processed = if (coreReady) {
                         MicroPrimeNative.processMicPcm(input)
                     } else {
