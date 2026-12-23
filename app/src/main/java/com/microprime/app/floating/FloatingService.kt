@@ -82,6 +82,7 @@ class FloatingService : Service() {
             prefs.reverbDamping,
             prefs.reverbWet
         )
+        audioPlayer.setNormalize(prefs.normalize)
 
         // Бесконечное воспроизведение по умолчанию.
         audioPlayer.setRepeat(prefs.repeat)
@@ -135,6 +136,7 @@ class FloatingService : Service() {
             prefs.reverbRoomSize = audioPlayer.reverbRoomSize
             prefs.reverbDamping = audioPlayer.reverbDamping
             prefs.reverbWet = audioPlayer.reverbWet
+            prefs.normalize = audioPlayer.normalizeEnabled
         }
 
         // Уведомление запускаем после создания плеера — в нём уже есть

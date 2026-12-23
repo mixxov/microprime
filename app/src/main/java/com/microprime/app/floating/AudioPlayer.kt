@@ -546,6 +546,27 @@ class AudioPlayer {
         onSettingsChanged?.invoke()
     }
 
+    // --- Нормализация громкости между треками ---
+
+    /**
+     * Выравнивание громкости между треками.
+     *
+     * Разные записи сделаны с разной громкостью: без этого при
+     * переключении громкость прыгает, а «500%» не вытягивает тихий трек.
+     */
+    @Volatile
+    var normalizeEnabled: Boolean = true
+        private set
+
+    /** Включает/выключает нормализацию громкости. */
+    fun setNormalize(enabled: Boolean) {
+        normalizeEnabled = enabled
+        if (coreReady) MicroPrimeNative.setNormalize(enabled)
+        onSettingsChanged?.invoke()
+    }
+
+    fun isNormalizeEnabled(): Boolean = normalizeEnabled
+
     /** Название трека из тегов (если декодер его прочитал). */
     fun trackTitle(): String = if (coreReady) {
         MicroPrimeNative.getTrackTitle().trim()

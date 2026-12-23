@@ -40,6 +40,7 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
         const val KEY_REVERB_ROOM = "reverb_room"
         const val KEY_REVERB_DAMPING = "reverb_damping"
         const val KEY_REVERB_WET = "reverb_wet"
+        const val KEY_NORMALIZE = "normalize"
 
         @Volatile
         private var instance: Prefs? = null
@@ -173,6 +174,11 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
     var reverbWet: Int
         get() = prefs.getInt(KEY_REVERB_WET, 25).coerceIn(0, 100)
         set(value) = prefs.edit().putInt(KEY_REVERB_WET, value.coerceIn(0, 100)).apply()
+
+    /** Выравнивание громкости между треками. */
+    var normalize: Boolean
+        get() = prefs.getBoolean(KEY_NORMALIZE, true)
+        set(value) = prefs.edit().putBoolean(KEY_NORMALIZE, value).apply()
 
     // --- Онбординг ---
 

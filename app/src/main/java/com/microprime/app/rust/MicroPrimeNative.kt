@@ -114,6 +114,16 @@ object MicroPrimeNative {
 
     external fun getReverbWet(): Int
 
+    // --- Нормализация громкости между треками ---
+
+    /**
+     * Выравнивание громкости между треками: тихий трек поднимается,
+     * громкий — приглушается.
+     */
+    external fun setNormalize(enabled: Boolean)
+
+    external fun isNormalizeEnabled(): Boolean
+
     /** Обрабатывает PCM с микрофона (для мониторинга). */
     external fun processMicPcm(input: ShortArray): ShortArray
 

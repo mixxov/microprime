@@ -98,6 +98,7 @@ class PlayerView(
         private const val ZONE_REVERB_ROOM = 29
         private const val ZONE_REVERB_DAMPING = 30
         private const val ZONE_REVERB_WET = 31
+        private const val ZONE_NORMALIZE = 32
 
         /** Быстрые пресеты громкости (в процентах). */
         private val VOL_PRESETS = intArrayOf(100, 200, 300, 500)
@@ -168,6 +169,7 @@ class PlayerView(
     private var reverbRoomSize = 70
     private var reverbDamping = 40
     private var reverbWet = 25
+    private var normalizeEnabled = true
     private var progress = 0f
     private var durationMs = 0
     private var positionMs = 0
@@ -189,6 +191,7 @@ class PlayerView(
     private var shuffleRect = RectF()
     private var tabFxRect = RectF()
     private var reverbToggleRect = RectF()
+    private var normalizeToggleRect = RectF()
 
     /** Прямоугольники ползунков реверберации (по названию параметра). */
     private val reverbSliderRects = mutableMapOf<String, RectF>()
@@ -374,12 +377,17 @@ class PlayerView(
             drawSlider(canvas, rect, sliderY, value / 100f)
         }
 
+        // --- Нормализация громкости ---
+        val normTop = dp(272f)
+        normalizeToggleRect = RectF(pad, normTop, w - pad, normTop + revH)
+        drawToggle(canvas, normalizeToggleRect, "Ровная громкость", normalizeEnabled)
+
         // --- Подсказка ---
         textSmallPaint.textSize = dp(10f)
         textSmallPaint.color = TEXT_DIM
         canvas.drawText(
             "Реверберация добавляет объём — как звук в комнате",
-            pad, dp(290f), textSmallPaint
+            pad, dp(320f), textSmallPaint
         )
     }
 
@@ -1005,6 +1013,7 @@ class PlayerView(
         }
         if (tab == TAB_FX) {
             if (reverbToggleRect.contains(x, y)) return ZONE_REVERB_TOGGLE
+            if (normalizeToggleRect.contains(x, y)) return ZONE_NORMALIZE
             if (reverbSliderRects["Комната"]?.contains(x, y) == true) return ZONE_REVERB_ROOM
             if (reverbSliderRects["Темнота"]?.contains(x, y) == true) return ZONE_REVERB_DAMPING
             if (reverbSliderRects["Микс"]?.contains(x, y) == true) return ZONE_REVERB_WET
@@ -1052,6 +1061,11 @@ class PlayerView(
             ZONE_REVERB_TOGGLE -> {
                 reverbEnabled = !reverbEnabled
                 pushReverb()
+                invalidate()
+            }
+            ZONE_NORMALIZE -> {
+                normalizeEnabled = !normalizeEnabled
+                player.setNormalize(normalizeEnabled)
                 invalidate()
             }
             ZONE_PREV -> player.previous()
@@ -1266,6 +1280,7 @@ class PlayerView(
         reverbRoomSize = player.reverbRoomSize
         reverbDamping = player.reverbDamping
         reverbWet = player.reverbWet
+        normalizeEnabled = player.normalizeEnabled
         eqLow = player.eqLow
         eqMid = player.eqMid
         eqHigh = player.eqHigh

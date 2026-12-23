@@ -139,6 +139,7 @@ private fun SetupScreen(
 
     // --- Реверберация ---
     var reverbEnabled by remember { mutableStateOf(prefs.reverbEnabled) }
+    var normalize by remember { mutableStateOf(prefs.normalize) }
     var reverbRoom by remember { mutableStateOf(prefs.reverbRoomSize) }
     var reverbDamping by remember { mutableStateOf(prefs.reverbDamping) }
     var reverbWet by remember { mutableStateOf(prefs.reverbWet) }
@@ -217,6 +218,7 @@ private fun SetupScreen(
                         prefs.reverbRoomSize = reverbRoom
                         prefs.reverbDamping = reverbDamping
                         prefs.reverbWet = reverbWet
+                        prefs.normalize = normalize
 
                         // Применяем к живому ядру, если оно доступно.
                         if (MicroPrimeNative.isAvailable) {
@@ -231,6 +233,7 @@ private fun SetupScreen(
                                 reverbDamping,
                                 reverbWet
                             )
+                            MicroPrimeNative.setNormalize(normalize)
                         }
 
                         if (selectedTracks.isEmpty()) {
@@ -333,6 +336,8 @@ private fun SetupScreen(
                     onStereoChange = { stereo = it },
                     reverbEnabled = reverbEnabled,
                     onReverbEnabledChange = { reverbEnabled = it },
+                    normalize = normalize,
+                    onNormalizeChange = { normalize = it },
                     reverbRoom = reverbRoom,
                     onReverbRoomChange = { reverbRoom = it },
                     reverbDamping = reverbDamping,
@@ -460,6 +465,8 @@ private fun SoundTab(
     onStereoChange: (Int) -> Unit,
     reverbEnabled: Boolean,
     onReverbEnabledChange: (Boolean) -> Unit,
+    normalize: Boolean,
+    onNormalizeChange: (Boolean) -> Unit,
     reverbRoom: Int,
     onReverbRoomChange: (Int) -> Unit,
     reverbDamping: Int,
@@ -552,6 +559,17 @@ private fun SoundTab(
             "0% — моно, 100% — исходный, 200% — вдвое шире.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        // --- Нормализация громкости ---
+        SwitchRow(
+            icon = Icons.Filled.Equalizer,
+            title = "Ровная громкость",
+            subtitle = "Выравнивает громкость между треками — переключения без скачков",
+            checked = normalize,
+            onChange = onNormalizeChange,
         )
 
         Spacer(Modifier.height(18.dp))

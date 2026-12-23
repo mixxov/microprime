@@ -462,3 +462,29 @@ pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getReverbWe
 ) -> jint {
     player().reverb_wet()
 }
+
+/// `MicroPrimeNative.setNormalize(boolean enabled)` -> void
+///
+/// Выравнивание громкости между треками: тихий трек поднимается,
+/// громкий — приглушается.
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setNormalize(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    player().set_normalize(enabled != 0);
+}
+
+/// `MicroPrimeNative.isNormalizeEnabled()` -> boolean
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_isNormalizeEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if player().normalize_enabled() {
+        1
+    } else {
+        0
+    }
+}

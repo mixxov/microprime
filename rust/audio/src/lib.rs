@@ -31,6 +31,7 @@ pub mod dsp;
 pub mod jni_bridge;
 pub mod limiter;
 pub mod mic_normalizer;
+pub mod normalizer;
 pub mod resampler;
 pub mod reverb;
 
@@ -42,6 +43,7 @@ use std::time::Duration;
 use dsp::Dsp;
 use limiter::Limiter;
 use mic_normalizer::MicNormalizer;
+use normalizer::TrackNormalizer;
 use resampler::SincResampler;
 
 /// Фиксированная выходная частота для AudioTrack.
@@ -104,6 +106,8 @@ pub struct Player {
     stereo_width: AtomicI32,
     /// Реверберация включена.
     reverb_enabled: AtomicBool,
+    /// Нормализация громкости между треками включена.
+    normalize_enabled: AtomicBool,
     /// Размер «комнаты» реверберации (0..100).
     reverb_room_size: AtomicI32,
     /// Затухание верхов в реверберации (0..100).
@@ -139,6 +143,8 @@ struct PlayerInner {
     available: usize,
     dsp: Dsp,
     limiter: Limiter,
+    /// Нормализатор громкости трека (выравнивает громкость между треками).
+    normalizer: TrackNormalizer,
     /// Счётчик прочитанных фреймов (для позиции).
     frames_read: u64,
     /// Смещение позиции в миллисекундах (после перемотки).
@@ -154,6 +160,8 @@ struct PlayerInner {
     fade_target: f32,
     /// Насколько гейн меняется за один фрейм.
     fade_step: f32,
+    /// Включена ли нормализация громкости между треками.
+    normalize_enabled: bool,
     /// Номер поколения воркера: старый воркер выходит, когда поколение меняется.
     generation: u64,
     /// Флаг остановки текущего воркера.
@@ -169,12 +177,14 @@ impl PlayerInner {
             available: 0,
             dsp: Dsp::new(OUTPUT_SAMPLE_RATE),
             limiter: Limiter::new(),
+            normalizer: TrackNormalizer::new(),
             frames_read: 0,
             position_base_ms: 0,
             eof: false,
             fade_gain: 0.0,
             fade_target: 1.0,
             fade_step: FADE_STEP,
+            normalize_enabled: true,
             generation: 0,
             stop_flag: Arc::new(AtomicBool::new(false)),
         }
@@ -227,6 +237,8 @@ impl PlayerInner {
         // Переход начинаем заново — с нуля, сигнал не должен «прыгнуть».
         self.fade_gain = 0.0;
         self.fade_target = 1.0;
+        // Нормализатор — тоже: новый трек имеет свою громкость.
+        self.normalizer.reset();
     }
 
     /// Применяет плавный переход к блоку.
@@ -285,6 +297,7 @@ impl Player {
             eq_high_db: AtomicI32::new(0),
             stereo_width: AtomicI32::new(100),
             reverb_enabled: AtomicBool::new(false),
+            normalize_enabled: AtomicBool::new(true),
             reverb_room_size: AtomicI32::new(70),
             reverb_damping: AtomicI32::new(40),
             reverb_wet: AtomicI32::new(25),
@@ -436,6 +449,22 @@ impl Player {
         self.reverb_wet.load(Ordering::Relaxed)
     }
 
+    /// Включает/выключает нормализацию громкости между треками.
+    pub fn set_normalize(&self, enabled: bool) {
+        self.normalize_enabled.store(enabled, Ordering::Relaxed);
+        if let Ok(mut inner) = self.shared.inner.lock() {
+            inner.normalize_enabled = enabled;
+            if !enabled {
+                inner.normalizer.reset();
+            }
+        }
+    }
+
+    /// Включена ли нормализация громкости.
+    pub fn normalize_enabled(&self) -> bool {
+        self.normalize_enabled.load(Ordering::Relaxed)
+    }
+
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
     }
@@ -514,6 +543,7 @@ impl Player {
                 .dsp
                 .set_reverb_damping(self.reverb_damping() as f32 / 100.0);
             inner.dsp.set_reverb_wet(self.reverb_wet() as f32 / 100.0);
+            inner.normalize_enabled = self.normalize_enabled();
             inner.generation
         };
 
@@ -591,6 +621,14 @@ impl Player {
         inner.apply_fade(&mut buf, fade_target);
 
         inner.dsp.process_buffer(&mut buf);
+
+        // Нормализация громкости трека — выравнивает громкость между
+        // разными записями. Делаем ДО лимитера: если усиление оказалось
+        // слишком сильным, лимитер ещё может поймать пик.
+        if inner.normalize_enabled {
+            inner.normalizer.process(&mut buf);
+        }
+
         inner.limiter.process(&mut buf);
 
         // Уровень сигнала (RMS) — для визуального индикатора в окне.
