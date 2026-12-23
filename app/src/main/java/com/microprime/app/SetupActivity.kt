@@ -85,22 +85,10 @@ data class AppEntry(
 )
 
 /** Пресет эквалайзера: значения в десятых долях дБ. */
-data class EqPreset(
-    val name: String,
-    val low: Int,
-    val mid: Int,
-    val high: Int,
-)
+private typealias EqPreset = AudioPlayer.EqPreset
 
 /** Доступные пресеты эквалайзера. */
-private val EQ_PRESETS = listOf(
-    EqPreset("Плоский", 0, 0, 0),
-    EqPreset("Бас", 80, -20, 20),
-    EqPreset("Вокал", -30, 70, 40),
-    EqPreset("Воздух", -20, 10, 90),
-    EqPreset("Рок", 60, 20, 50),
-    EqPreset("Ночь", 40, 30, -50),
-)
+private val EQ_PRESETS: List<AudioPlayer.EqPreset> = AudioPlayer.EQ_PRESETS
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

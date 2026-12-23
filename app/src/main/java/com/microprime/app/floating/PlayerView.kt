@@ -39,6 +39,7 @@ class PlayerView(
     private val onDrag: (dx: Float, dy: Float) -> Unit,
     private val onToggleExpand: () -> Unit,
     private val onClose: () -> Unit,
+    private val onOpenSettings: () -> Unit,
 ) : View(context) {
 
     companion object {
@@ -88,6 +89,7 @@ class PlayerView(
         private const val ZONE_EQ_LOW_SLIDER = 21
         private const val ZONE_EQ_MID_SLIDER = 22
         private const val ZONE_EQ_HIGH_SLIDER = 23
+        private const val ZONE_SETTINGS = 24
     }
 
     private val density = resources.displayMetrics.density
@@ -154,10 +156,12 @@ class PlayerView(
     private var durationMs = 0
     private var positionMs = 0
     private var isPlaying = false
+    private var level = 0
 
     // --- Хит-зоны ---
     private var closeRect = RectF()
     private var collapseRect = RectF()
+    private var settingsRect = RectF()
     private var prevRect = RectF()
     private var playRect = RectF()
     private var nextRect = RectF()
@@ -197,13 +201,15 @@ class PlayerView(
             positionMs = player.positionMs()
             durationMs = player.durationMs()
             isPlaying = player.isPlaying()
+            level = player.level()
             progress = if (durationMs > 0) {
                 (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
             } else {
                 0f
             }
             invalidate()
-            postDelayed(this, 500)
+            // Обновляем чаще, чтобы индикатор уровня был живым.
+            postDelayed(this, if (isPlaying) 100 else 500)
         }
     }
 
@@ -248,7 +254,8 @@ class PlayerView(
         textPaint.textSize = dp(14f)
         textPaint.color = TEXT
         val titleX = pad + dp(30f)
-        val titleMaxW = w - titleX - dp(78f)
+        // Заголовок не должен заезжать под кнопки справа (свернуть/настройки/закрыть).
+        val titleMaxW = w - titleX - dp(104f)
         canvas.save()
         canvas.clipRect(titleX, dp(6f), titleX + titleMaxW, dp(24f))
         canvas.drawText(trackTitle, titleX, dp(19f), textPaint)
@@ -264,6 +271,10 @@ class PlayerView(
         // Кнопка «свернуть»
         collapseRect = RectF(w - pad - dp(58f), dp(8f), w - pad - dp(32f), dp(36f))
         drawCollapseIcon(canvas, collapseRect.centerX(), collapseRect.centerY())
+
+        // Кнопка «настройки» — открыть экран выбора приложений и музыки.
+        settingsRect = RectF(w - pad - dp(84f), dp(8f), w - pad - dp(58f), dp(36f))
+        drawSettingsIcon(canvas, settingsRect.centerX(), settingsRect.centerY())
 
         // Кнопка закрытия
         closeRect = RectF(w - pad - dp(28f), dp(8f), w - pad, dp(36f))
@@ -329,8 +340,11 @@ class PlayerView(
             textSmallPaint
         )
 
+        // --- Индикатор уровня сигнала ---
+        drawLevelMeter(canvas, pad, w - pad, dp(112f))
+
         // --- Кнопки управления ---
-        val cy = dp(134f)
+        val cy = dp(140f)
         val btnR = dp(15f)
         val playR = dp(21f)
         val btnGap = dp(56f)
@@ -378,7 +392,7 @@ class PlayerView(
         }
 
         // --- Громкость (1..500%) ---
-        val volLabelY = dp(168f)
+        val volLabelY = dp(174f)
         textSmallPaint.textSize = dp(11f)
         textSmallPaint.color = TEXT_DIM
         canvas.drawText("Громкость", pad, volLabelY, textSmallPaint)
@@ -388,12 +402,12 @@ class PlayerView(
         textPaint.color = if (volumePercent > 100) ACCENT else TEXT
         canvas.drawText(volText, w - pad - textPaint.measureText(volText), volLabelY, textPaint)
 
-        val volSliderY = dp(184f)
+        val volSliderY = dp(190f)
         sliderRect = RectF(pad, volSliderY - dp(9f), w - pad, volSliderY + dp(9f))
         drawSlider(canvas, sliderRect, volSliderY, percentToRatio(volumePercent))
 
         // --- Басбуст (0..100 -> 0..18 дБ) ---
-        val bassLabelY = dp(208f)
+        val bassLabelY = dp(212f)
         textSmallPaint.textSize = dp(11f)
         textSmallPaint.color = TEXT_DIM
         canvas.drawText("Бас", pad, bassLabelY, textSmallPaint)
@@ -409,12 +423,12 @@ class PlayerView(
             textPaint
         )
 
-        val bassSliderY = dp(224f)
+        val bassSliderY = dp(228f)
         bassSliderRect = RectF(pad, bassSliderY - dp(9f), w - pad, bassSliderY + dp(9f))
         drawSlider(canvas, bassSliderRect, bassSliderY, bassStrength / 100f)
 
         // --- Тумблеры ---
-        val toggleCy = dp(254f)
+        val toggleCy = dp(258f)
         val toggleH = dp(30f)
         val toggleGap = dp(6f)
         val cell = (w - pad * 2 - toggleGap * 2) / 3f
@@ -614,6 +628,58 @@ class PlayerView(
         path.lineTo(cx, cy + d / 2f)
         path.lineTo(cx + d, cy - d / 2f)
         canvas.drawPath(path, iconPaint)
+    }
+
+    /** Иконка «шестерёнка» — открыть настройки. */
+    private fun drawSettingsIcon(canvas: Canvas, cx: Float, cy: Float) {
+        iconPaint.color = TEXT_DIM
+        iconPaint.strokeWidth = dp(1.8f)
+        // Внешнее кольцо.
+        canvas.drawCircle(cx, cy, dp(6f), iconPaint)
+        // Внутренний кружок.
+        iconPaint.style = Paint.Style.STROKE
+        canvas.drawCircle(cx, cy, dp(2f), iconPaint)
+        // «Зубцы» — восемь коротких линий по кругу.
+        for (i in 0 until 8) {
+            val a = i * Math.PI / 4.0
+            val cos = kotlin.math.cos(a).toFloat()
+            val sin = kotlin.math.sin(a).toFloat()
+            canvas.drawLine(
+                cx + cos * dp(7f), cy + sin * dp(7f),
+                cx + cos * dp(9f), cy + sin * dp(9f),
+                iconPaint
+            )
+        }
+        iconPaint.style = Paint.Style.FILL
+    }
+
+    /**
+     * Рисует «VU-метр» — 5 полосок, заполняющихся по уровню сигнала.
+     *
+     * Полоски затухают постепенно: пик держится чуть дольше, остальные
+     * быстро гаснут — так видно динамику, а не просто «есть звук / нет».
+     */
+    private fun drawLevelMeter(canvas: Canvas, left: Float, right: Float, y: Float) {
+        val bars = 5
+        val gap = dp(3f)
+        val barW = (right - left - gap * (bars - 1)) / bars
+        val barH = dp(3f)
+        val levelRatio = (level / 100f).coerceIn(0f, 1f)
+
+        for (i in 0 until bars) {
+            // Порог включения полоски: чем правее, тем выше порог.
+            val threshold = (i + 1).toFloat() / bars
+            val on = levelRatio >= threshold * 0.9f
+
+            fillPaint.color = when {
+                !on -> ACCENT_DIM
+                i >= bars - 2 -> GREEN
+                else -> ACCENT
+            }
+
+            val x = left + i * (barW + gap)
+            canvas.drawRoundRect(x, y - barH / 2f, x + barW, y + barH / 2f, barH / 2f, barH / 2f, fillPaint)
+        }
     }
 
     /** Универсальный слайдер: трек, заполнение и ползунок. */
@@ -817,6 +883,7 @@ class PlayerView(
         if (collapsed) return ZONE_BUBBLE
         if (closeRect.contains(x, y)) return ZONE_CLOSE
         if (collapseRect.contains(x, y)) return ZONE_COLLAPSE
+        if (settingsRect.contains(x, y)) return ZONE_SETTINGS
         if (tabPlayerRect.contains(x, y)) return ZONE_TAB_PLAYER
         if (tabEqRect.contains(x, y)) return ZONE_TAB_EQ
         if (tab == TAB_EQ) {
@@ -851,6 +918,7 @@ class PlayerView(
             ZONE_BUBBLE -> onToggleExpand()
             ZONE_COLLAPSE -> onToggleExpand()
             ZONE_CLOSE -> onClose()
+            ZONE_SETTINGS -> onOpenSettings()
             ZONE_TAB_PLAYER -> {
                 tab = TAB_PLAYER
                 invalidate()
@@ -891,7 +959,7 @@ class PlayerView(
             }
             ZONE_EQ_PRESET -> {
                 val preset = AudioPlayer.EQ_PRESETS.getOrNull(pressedPreset) ?: return
-                player.setEq(preset.low, preset.mid, preset.high)
+                player.applyEqPreset(pressedPreset)
                 eqLow = preset.low
                 eqMid = preset.mid
                 eqHigh = preset.high

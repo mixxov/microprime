@@ -56,6 +56,12 @@ object MicroPrimeNative {
     /** Возвращает блок PCM (i16, стерео) для записи в AudioTrack. */
     external fun readPcm(frames: Int): ShortArray
 
+    /** Декодер дочитал текущий файл — пора брать следующий трек. */
+    external fun isEof(): Boolean
+
+    /** Уровень сигнала (RMS) последнего блока, 0..100. */
+    external fun getLevel(): Int
+
     // --- DSP ---
 
     /** Громкость 1..500 (в процентах). */
@@ -74,6 +80,9 @@ object MicroPrimeNative {
 
     /** 3-полосный EQ: значения в десятых долях дБ (-120..120). */
     external fun setEq(low: Int, mid: Int, high: Int)
+
+    /** Применяет встроенный пресет EQ по индексу (0..5). */
+    external fun setEqPreset(index: Int): Boolean
 
     external fun getEqLow(): Int
 

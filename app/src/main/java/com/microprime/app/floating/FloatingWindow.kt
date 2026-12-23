@@ -24,6 +24,7 @@ class FloatingWindow(
     private val player: AudioPlayer,
     private val monitor: MicMonitor,
     private val onClose: () -> Unit,
+    private val onOpenSettings: () -> Unit,
 ) {
     companion object {
         // Ширина раскрытого окна в dp.
@@ -73,6 +74,7 @@ class FloatingWindow(
             onDrag = { dx, dy -> moveBy(dx, dy) },
             onToggleExpand = { toggleExpand() },
             onClose = { onClose() },
+            onOpenSettings = { onOpenSettings() },
         )
         playerView = pv
         frame.addView(

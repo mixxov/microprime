@@ -54,8 +54,11 @@ class AudioPlayer {
         /** Rock — ритм-секция вперёд. */
         val EQ_ROCK = EqPreset("Рок", 60, 20, 50)
 
+        /** «Ночь» — тёплый, приглушённый верх для ночного прослушивания. */
+        val EQ_NIGHT = EqPreset("Ночь", 40, 30, -50)
+
         /** Все доступные пресеты. */
-        val EQ_PRESETS = listOf(EQ_FLAT, EQ_BASS, EQ_VOCAL, EQ_AIR, EQ_ROCK)
+        val EQ_PRESETS = listOf(EQ_FLAT, EQ_BASS, EQ_VOCAL, EQ_AIR, EQ_ROCK, EQ_NIGHT)
     }
 
     private var track: AudioTrack? = null
@@ -104,6 +107,18 @@ class AudioPlayer {
 
     /** Вызывается при изменении громкости/баса/режима — чтобы сохранить в Prefs. */
     var onSettingsChanged: (() -> Unit)? = null
+
+    /** Громкость в процентах, заданная пользователем (1..500). */
+    @Volatile
+    private var userVolumePercent: Int = 100
+
+    /**
+     * Текущая громкость с учётом приглушения (audio focus duck).
+     *
+     * 0 — приглушено системой, иначе — пользовательская.
+     */
+    @Volatile
+    private var duckFactor: Float = 1f
 
     /** Задаёт плейлист (пути к файлам). */
     fun setPlaylist(paths: List<String>) {
@@ -250,17 +265,39 @@ class AudioPlayer {
 
     fun positionMs(): Int = if (coreReady) MicroPrimeNative.positionMs() else 0
 
+    /** Уровень сигнала (0..100) — для визуального индикатора. */
+    fun level(): Int = if (coreReady) MicroPrimeNative.getLevel().coerceIn(0, 100) else 0
+
     fun durationMs(): Int = if (coreReady) MicroPrimeNative.durationMs() else 0
 
     fun setVolumePercent(percent: Int) {
-        if (coreReady) MicroPrimeNative.setVolumePercent(percent.coerceIn(1, MAX_VOLUME_PERCENT))
+        userVolumePercent = percent.coerceIn(1, MAX_VOLUME_PERCENT)
+        applyVolume()
         onSettingsChanged?.invoke()
     }
 
-    fun volumePercent(): Int = if (coreReady) {
-        MicroPrimeNative.getVolumePercent().coerceIn(1, MAX_VOLUME_PERCENT)
-    } else {
-        100
+    /**
+     * Громкость, которую видит пользователь (без учёта приглушения).
+     */
+    fun volumePercent(): Int = userVolumePercent
+
+    /**
+     * Приглушает звук (audio focus duck) или возвращает полную громкость.
+     *
+     * @param factor 1.0 — полная громкость, 0.2 — приглушение до 20%.
+     */
+    fun setDuck(factor: Float) {
+        duckFactor = factor.coerceIn(0f, 1f)
+        applyVolume()
+    }
+
+    /** Применяет пользовательскую громкость с учётом приглушения. */
+    private fun applyVolume() {
+        if (!coreReady) return
+        val effective = (userVolumePercent * duckFactor)
+            .toInt()
+            .coerceIn(1, MAX_VOLUME_PERCENT)
+        MicroPrimeNative.setVolumePercent(effective)
     }
 
     fun setBassBoost(enabled: Boolean, strength: Int) {
@@ -305,6 +342,23 @@ class AudioPlayer {
         eqMid = mid.coerceIn(-120, 120)
         eqHigh = high.coerceIn(-120, 120)
         if (coreReady) MicroPrimeNative.setEq(eqLow, eqMid, eqHigh)
+        onSettingsChanged?.invoke()
+    }
+
+    /**
+     * Применяет встроенный пресет эквалайзера (значения хранятся в Rust).
+     *
+     * Если ядро недоступно — применяем локальную копию пресета.
+     */
+    fun applyEqPreset(index: Int) {
+        val preset = EQ_PRESETS.getOrNull(index) ?: return
+        if (coreReady && MicroPrimeNative.setEqPreset(index)) {
+            eqLow = preset.low
+            eqMid = preset.mid
+            eqHigh = preset.high
+        } else {
+            setEq(preset.low, preset.mid, preset.high)
+        }
         onSettingsChanged?.invoke()
     }
 
@@ -382,18 +436,23 @@ class AudioPlayer {
                 continue
             }
             if (pcm.isEmpty()) {
-                // Пустой блок. При потоковом декодировании это либо конец
-                // трека, либо данные ещё не подъехали — даём декодеру время.
-                emptyReads++
-                if (emptyReads < 8) {
-                    try {
-                        Thread.sleep(120)
-                    } catch (e: InterruptedException) {
-                        break
+                // Пустой блок. Ядро ждёт данные до 500 мс, поэтому пустой
+                // результат означает: декодер дочитал файл (isEof) либо
+                // трек не загружен.
+                if (!MicroPrimeNative.isEof()) {
+                    // Данные ещё не подъехали (редко) — ждём и пробуем снова.
+                    emptyReads++
+                    if (emptyReads < 5) {
+                        try {
+                            Thread.sleep(80)
+                        } catch (e: InterruptedException) {
+                            break
+                        }
+                        continue
                     }
+                    emptyReads = 0
                     continue
                 }
-                emptyReads = 0
 
                 // Трек действительно закончился. Если включён повтор — крутим
                 // по кругу, иначе — останавливаемся.

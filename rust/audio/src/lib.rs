@@ -7,6 +7,18 @@
 //! * подготовку PCM для Android AudioTrack,
 //! * обработку PCM с микрофона (мониторинг «как слышат другие»).
 //!
+//! ## Архитектура: два потока
+//!
+//! ```
+//!   [поток декодирования]                [поток аудио (Kotlin)]
+//!   файл -> symphonia -> ресемплер
+//!            -> кольцевой буфер (12 с)  -> read_pcm() -> DSP -> AudioTrack
+//! ```
+//!
+//! Декодирование и вывод разнесены по потокам намеренно. Если декодировать
+//! в том же потоке, что и писать в AudioTrack, любая задержка (чтение с
+//! диска, расшифровка пакета) приводит к underrun — слышным «заиканию».
+//!
 //! ## Почему потоковое декодирование
 //!
 //! Классический подход «прочитать файл целиком в RAM» на 5-минутном MP3
@@ -20,8 +32,10 @@ pub mod jni_bridge;
 pub mod limiter;
 pub mod resampler;
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use dsp::Dsp;
 use limiter::Limiter;
@@ -35,9 +49,35 @@ pub const OUTPUT_SAMPLE_RATE: u32 = 44100;
 /// ~12 секунд стерео f32 = 12 * 44100 * 2 * 4 байта ≈ 4 МБ.
 const RING_CAPACITY_FRAMES: usize = 44100 * 12;
 
+/// Сколько фреймов декодировать за один вызов.
+const CHUNK_FRAMES: usize = 4096;
+
+/// Сколько ждать данные, если кольцо пусто (максимум).
+const MAX_READ_WAIT: Duration = Duration::from_millis(500);
+
+/// Пресеты 3-полосного эквалайзера (значения в десятых долях дБ).
+///
+/// Порядок совпадает с `AudioPlayer.EQ_PRESETS` в Kotlin.
+pub const EQ_PRESETS: [(i32, i32, i32); 6] = [
+    (0, 0, 0),    // Плоский
+    (80, -20, 20),  // Бас
+    (-30, 70, 40),  // Вокал
+    (-20, 10, 90),  // Воздух
+    (60, 20, 50),   // Рок
+    (40, 30, -50),  // Ночь
+];
+
+/// Возвращает пресет по индексу.
+pub fn eq_preset(index: i32) -> Option<(i32, i32, i32)> {
+    if index < 0 {
+        return None;
+    }
+    EQ_PRESETS.get(index as usize).copied()
+}
+
 /// Состояние проигрывателя.
 pub struct Player {
-    inner: Mutex<PlayerInner>,
+    shared: Arc<Shared>,
     playlist: Mutex<Vec<String>>,
     current: AtomicI32,
     playing: AtomicBool,
@@ -50,11 +90,22 @@ pub struct Player {
     eq_mid_db: AtomicI32,
     eq_high_db: AtomicI32,
     stereo_width: AtomicI32,
-    /// Метаданные текущего трека (тег/артист).
+    /// Метаданные текущего трека.
     track_meta: Mutex<decoder::TrackMeta>,
+    /// DSP для мониторинга микрофона (создаётся один раз).
+    mic_dsp: Mutex<Dsp>,
+    /// Уровень сигнала (RMS) последнего блока — 0..100.
+    level: AtomicI32,
 }
 
-/// Кольцевой буфер сэмплов + декодер + DSP.
+/// Общее состояние: кольцо + условие переменная для потоков.
+struct Shared {
+    inner: Mutex<PlayerInner>,
+    /// Сигнализирует: «появились данные» / «появилось место».
+    signal: Condvar,
+}
+
+/// Кольцевой буфер сэмплов + DSP.
 struct PlayerInner {
     /// Кольцевой буфер стерео f32.
     ring: Vec<f32>,
@@ -62,20 +113,20 @@ struct PlayerInner {
     write_pos: usize,
     /// Позиция чтения в кольце.
     read_pos: usize,
-    /// Сколько сэмплов (фреймов) валидно в буфере.
+    /// Сколько фреймов валидно в буфере.
     available: usize,
-    /// Потоковый декодер текущего трека (None — трек не загружен).
-    decoder: Option<decoder::StreamingDecoder>,
-    /// Ресемплер (None — частота совпадает).
-    resampler: Option<SincResampler>,
     dsp: Dsp,
     limiter: Limiter,
-    /// Исходная частота файла.
-    src_rate: u32,
     /// Счётчик прочитанных фреймов (для позиции).
     frames_read: u64,
-    /// Файл дочитан (декодер отдал всё).
+    /// Смещение позиции в миллисекундах (после перемотки).
+    position_base_ms: i32,
+    /// Декодер дошёл до конца файла.
     eof: bool,
+    /// Номер поколения воркера: старый воркер выходит, когда поколение меняется.
+    generation: u64,
+    /// Флаг остановки текущего воркера.
+    stop_flag: Arc<AtomicBool>,
 }
 
 impl PlayerInner {
@@ -85,13 +136,13 @@ impl PlayerInner {
             write_pos: 0,
             read_pos: 0,
             available: 0,
-            decoder: None,
-            resampler: None,
             dsp: Dsp::new(OUTPUT_SAMPLE_RATE),
             limiter: Limiter::new(),
-            src_rate: OUTPUT_SAMPLE_RATE,
             frames_read: 0,
+            position_base_ms: 0,
             eof: false,
+            generation: 0,
+            stop_flag: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -131,12 +182,12 @@ impl PlayerInner {
     }
 
     /// Сбрасывает кольцо (используется при перемотке).
-    #[allow(dead_code)]
     fn reset_ring(&mut self) {
         self.read_pos = 0;
         self.write_pos = 0;
         self.available = 0;
         self.frames_read = 0;
+        self.position_base_ms = 0;
         self.eof = false;
         self.limiter.reset();
     }
@@ -145,7 +196,10 @@ impl PlayerInner {
 impl Player {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(PlayerInner::new()),
+            shared: Arc::new(Shared {
+                inner: Mutex::new(PlayerInner::new()),
+                signal: Condvar::new(),
+            }),
             playlist: Mutex::new(Vec::new()),
             current: AtomicI32::new(-1),
             playing: AtomicBool::new(false),
@@ -159,7 +213,14 @@ impl Player {
             eq_high_db: AtomicI32::new(0),
             stereo_width: AtomicI32::new(100),
             track_meta: Mutex::new(decoder::TrackMeta::default()),
+            mic_dsp: Mutex::new(Dsp::new(44_100)),
+            level: AtomicI32::new(0),
         }
+    }
+
+    /// Уровень сигнала последнего блока (0..100).
+    pub fn level(&self) -> i32 {
+        self.level.load(Ordering::Relaxed)
     }
 
     pub fn set_playlist(&self, paths: Vec<String>) {
@@ -177,7 +238,7 @@ impl Player {
     pub fn set_volume_percent(&self, percent: i32) {
         let p = percent.clamp(1, dsp::MAX_VOLUME_PERCENT);
         self.volume_percent.store(p, Ordering::Relaxed);
-        if let Ok(mut inner) = self.inner.lock() {
+        if let Ok(mut inner) = self.shared.inner.lock() {
             inner.dsp.set_volume_percent(p);
         }
     }
@@ -189,7 +250,7 @@ impl Player {
     pub fn set_bass_boost(&self, enabled: bool, strength: i32) {
         self.bass_enabled.store(enabled, Ordering::Relaxed);
         self.bass_strength.store(strength.clamp(0, 100), Ordering::Relaxed);
-        if let Ok(mut inner) = self.inner.lock() {
+        if let Ok(mut inner) = self.shared.inner.lock() {
             inner.dsp.set_bass_boost(enabled, strength);
         }
     }
@@ -208,9 +269,21 @@ impl Player {
         self.eq_low_db.store(low.clamp(-120, 120), Ordering::Relaxed);
         self.eq_mid_db.store(mid.clamp(-120, 120), Ordering::Relaxed);
         self.eq_high_db.store(high.clamp(-120, 120), Ordering::Relaxed);
-        if let Ok(mut inner) = self.inner.lock() {
+        if let Ok(mut inner) = self.shared.inner.lock() {
             inner.dsp.set_eq(low as f32 / 10.0, mid as f32 / 10.0, high as f32 / 10.0);
         }
+    }
+
+    /// Применяет пресет эквалайзера по индексу.
+    ///
+    /// Пресеты живут в Rust, чтобы не гонять три int через JNI и не
+    /// рассинхронизировать значения между слоями.
+    pub fn set_eq_preset(&self, index: i32) -> bool {
+        let Some((low, mid, high)) = eq_preset(index) else {
+            return false;
+        };
+        self.set_eq(low, mid, high);
+        true
     }
 
     pub fn eq_low_db(&self) -> i32 {
@@ -228,7 +301,7 @@ impl Player {
     /// Размах стерео: 0..200 (в процентах от 100% = исходный).
     pub fn set_stereo_width(&self, width: i32) {
         self.stereo_width.store(width.clamp(0, 200), Ordering::Relaxed);
-        if let Ok(mut inner) = self.inner.lock() {
+        if let Ok(mut inner) = self.shared.inner.lock() {
             inner.dsp.set_stereo_width(width as f32 / 100.0);
         }
     }
@@ -245,6 +318,11 @@ impl Player {
         self.playing.store(playing, Ordering::Relaxed);
     }
 
+    /// Декодер дошёл до конца файла — следующий блок будет пустым.
+    pub fn is_eof(&self) -> bool {
+        self.shared.inner.lock().map(|i| i.eof).unwrap_or(false)
+    }
+
     /// Загружает трек по индексу и запускает потоковое декодирование.
     pub fn load_track(&self, index: i32) -> Result<(), String> {
         let paths = self.playlist.lock().unwrap().clone();
@@ -253,52 +331,70 @@ impl Player {
         }
         let path = paths[index as usize].clone();
 
-        let dec = decoder::StreamingDecoder::open(std::path::Path::new(&path))
+        let dec = decoder::StreamingDecoder::open(Path::new(&path))
             .map_err(|e| format!("decode failed: {e}"))?;
 
         let meta = dec.meta.clone();
         let src_rate = dec.sample_rate();
-        let duration_ms = meta.duration_ms;
 
         {
             let mut m = self.track_meta.lock().unwrap();
             m.title = meta.title;
             m.artist = meta.artist;
             m.album = meta.album;
+            m.duration_ms = meta.duration_ms;
         }
-        self.duration.store(duration_ms.max(0), Ordering::Relaxed);
+        self.duration.store(meta.duration_ms.max(0), Ordering::Relaxed);
 
-        let mut inner = self.inner.lock().unwrap();
-        inner.decoder = Some(dec);
-        inner.src_rate = src_rate;
-        inner.resampler = if src_rate == OUTPUT_SAMPLE_RATE {
-            None
-        } else {
-            Some(SincResampler::new(src_rate, OUTPUT_SAMPLE_RATE, 2))
-        };
-        inner.read_pos = 0;
-        inner.write_pos = 0;
-        inner.available = 0;
-        inner.frames_read = 0;
-        inner.eof = false;
-        inner.limiter.reset();
-        inner.dsp = Dsp::new(OUTPUT_SAMPLE_RATE);
-        inner.dsp.set_volume_percent(self.volume_percent());
-        inner.dsp.set_bass_boost(
-            self.bass_enabled.load(Ordering::Relaxed),
-            self.bass_strength.load(Ordering::Relaxed),
-        );
-        inner.dsp.set_eq(
-            self.eq_low_db() as f32 / 10.0,
-            self.eq_mid_db() as f32 / 10.0,
-            self.eq_high_db() as f32 / 10.0,
-        );
-        inner.dsp.set_stereo_width(self.stereo_width() as f32 / 100.0);
-        drop(inner);
-
+        self.start_worker(dec, src_rate);
         self.current.store(index, Ordering::Relaxed);
         self.position.store(0, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Останавливает текущий воркер и запускает новый с указанным декодером.
+    fn start_worker(&self, dec: decoder::StreamingDecoder, src_rate: u32) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let generation = {
+            let mut inner = match self.shared.inner.lock() {
+                Ok(i) => i,
+                Err(_) => return,
+            };
+            // Убиваем прежнего воркера.
+            inner.generation += 1;
+            inner.stop_flag.store(true, Ordering::Relaxed);
+            inner.stop_flag = stop.clone();
+            inner.reset_ring();
+            inner.dsp = Dsp::new(OUTPUT_SAMPLE_RATE);
+            inner.dsp.set_volume_percent(self.volume_percent());
+            inner.dsp.set_bass_boost(
+                self.bass_enabled.load(Ordering::Relaxed),
+                self.bass_strength.load(Ordering::Relaxed),
+            );
+            inner.dsp.set_eq(
+                self.eq_low_db() as f32 / 10.0,
+                self.eq_mid_db() as f32 / 10.0,
+                self.eq_high_db() as f32 / 10.0,
+            );
+            inner.dsp.set_stereo_width(self.stereo_width() as f32 / 100.0);
+            inner.generation
+        };
+
+        // Будим старый воркер, чтобы он вышел из ожидания.
+        self.shared.signal.notify_all();
+
+        let shared = self.shared.clone();
+        let worker_stop = stop.clone();
+        let spawned = std::thread::Builder::new()
+            .name("MicroPrime-Decode".into())
+            .spawn(move || decode_worker(shared, dec, src_rate, generation, worker_stop));
+
+        if spawned.is_err() {
+            // Не смогли создать поток — отмечаем конец, чтобы UI не завис.
+            if let Ok(mut inner) = self.shared.inner.lock() {
+                inner.eof = true;
+            }
+        }
     }
 
     /// Метаданные текущего трека.
@@ -306,78 +402,39 @@ impl Player {
         self.track_meta.lock().unwrap().clone()
     }
 
-    /// Декодирует следующий порция данных в кольцевой буфер.
-    fn fill_ring(inner: &mut PlayerInner) {
-        if inner.eof || inner.free_frames() < 4096 {
-            return;
-        }
-        if inner.decoder.is_none() {
-            return;
-        }
-
-        // Читаем блоками по 4096 фреймов, пока есть свободное место.
-        for _ in 0..8 {
-            if inner.free_frames() < 4096 {
-                break;
-            }
-
-            // Декодер занимает `inner` на время вызова — поэтому забираем
-            // его из поля на кадр (Option::take / put back).
-            let mut dec = match inner.decoder.take() {
-                Some(d) => d,
-                None => break,
-            };
-
-            let chunk = match dec.next_chunk(4096) {
-                Ok(c) => c,
-                Err(_) => {
-                    inner.eof = true;
-                    inner.decoder = Some(dec);
-                    break;
-                }
-            };
-
-            if chunk.is_empty() {
-                inner.eof = true;
-                inner.decoder = Some(dec);
-                break;
-            }
-
-            // Ресемплинг.
-            let ready = match inner.resampler.as_mut() {
-                None => chunk,
-                Some(rs) => {
-                    let estimated = (chunk.len() as usize * OUTPUT_SAMPLE_RATE as usize
-                        / inner.src_rate.max(1) as usize)
-                        + 8192;
-                    let mut out = vec![0f32; estimated];
-                    let n = rs.process(&chunk, &mut out);
-                    out.truncate(n * 2);
-                    out
-                }
-            };
-
-            inner.decoder = Some(dec);
-
-            if ready.is_empty() {
-                inner.eof = true;
-                break;
-            }
-            inner.push(&ready);
-        }
-    }
-
     /// Возвращает следующий блок PCM (i16, стерео) для AudioTrack.
     /// `frames` — количество фреймов. Пустой буфер = конец трека.
     pub fn read_pcm(&self, frames: usize) -> Vec<i16> {
-        let mut inner = match self.inner.lock() {
+        if frames == 0 {
+            return Vec::new();
+        }
+
+        let mut inner = match self.shared.inner.lock() {
             Ok(i) => i,
             Err(_) => return Vec::new(),
         };
 
-        // Если в кольце мало данных — сначала дозаполняем его.
-        if inner.available < frames.min(2048) {
-            Self::fill_ring(&mut inner);
+        // Кольцо пусто — ждём, пока декодер подкинет данные.
+        if inner.available == 0 && !inner.eof {
+            let deadline = std::time::Instant::now() + MAX_READ_WAIT;
+            loop {
+                if inner.available > 0 || inner.eof {
+                    break;
+                }
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let left = deadline - now;
+                let guard = match self.shared.signal.wait_timeout(inner, left) {
+                    Ok((g, _)) => g,
+                    Err(e) => {
+                        inner = e.into_inner().0;
+                        break;
+                    }
+                };
+                inner = guard;
+            }
         }
 
         if inner.available == 0 {
@@ -392,8 +449,25 @@ impl Player {
         inner.dsp.process_buffer(&mut buf);
         inner.limiter.process(&mut buf);
 
+        // Уровень сигнала (RMS) — для визуального индикатора в окне.
+        if !buf.is_empty() {
+            let mut sum = 0f64;
+            for s in &buf {
+                sum += (*s as f64) * (*s as f64);
+            }
+            let rms = (sum / buf.len() as f64).sqrt();
+            // Масштабируем: RMS 0.1 -> ~50%, 0.3 -> 100%.
+            let pct = ((rms / 0.3) * 100.0).clamp(0.0, 100.0) as i32;
+            self.level.store(pct, Ordering::Relaxed);
+        }
+
         let secs = inner.frames_read as f64 / OUTPUT_SAMPLE_RATE as f64;
-        self.position.store((secs * 1000.0) as i32, Ordering::Relaxed);
+        let pos_ms = inner.position_base_ms + (secs * 1000.0) as i32;
+        self.position.store(pos_ms, Ordering::Relaxed);
+
+        // Освободилось место — разбудим декодер.
+        drop(inner);
+        self.shared.signal.notify_all();
 
         buf.into_iter()
             .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
@@ -410,7 +484,7 @@ impl Player {
         if stored > 0 {
             return stored;
         }
-        let inner = match self.inner.lock() {
+        let inner = match self.shared.inner.lock() {
             Ok(i) => i,
             Err(_) => return 0,
         };
@@ -430,69 +504,62 @@ impl Player {
         if index < 0 {
             return;
         }
+        let path = {
+            let list = self.playlist.lock().unwrap();
+            match list.get(index as usize) {
+                Some(p) => p.clone(),
+                None => return,
+            }
+        };
 
-        // --- Попытка 1: быстрый seek ---
-        {
-            let mut inner = match self.inner.lock() {
-                Ok(i) => i,
-                Err(_) => return,
-            };
-            if let Some(dec) = inner.decoder.as_mut() {
-                if dec.seek_to_seconds(seconds as f64) {
-                    inner.reset_ring();
-                    inner.resampler = if inner.src_rate == OUTPUT_SAMPLE_RATE {
-                        None
-                    } else {
-                        Some(SincResampler::new(inner.src_rate, OUTPUT_SAMPLE_RATE, 2))
-                    };
-                    let secs = seconds as f64;
-                    self.position.store((secs * 1000.0) as i32, Ordering::Relaxed);
-                    return;
+        let Ok(mut dec) = decoder::StreamingDecoder::open(Path::new(&path)) else {
+            return;
+        };
+        let src_rate = dec.sample_rate();
+
+        let target = seconds.max(0.0) as f64;
+        if !dec.seek_to_seconds(target) {
+            // Формат не умеет seek — перечитываем с начала и пропускаем.
+            let target_frames = (target * OUTPUT_SAMPLE_RATE as f64) as u64;
+            let mut skipped_src = 0u64;
+            loop {
+                let chunk = match dec.next_chunk(CHUNK_FRAMES) {
+                    Ok(c) => c,
+                    Err(_) => break,
+                };
+                if chunk.is_empty() {
+                    break;
+                }
+                skipped_src += (chunk.len() / 2) as u64;
+                let skipped_out = skipped_src * OUTPUT_SAMPLE_RATE as u64 / src_rate.max(1) as u64;
+                if skipped_out >= target_frames {
+                    break;
                 }
             }
         }
 
-        // --- Попытка 2: перечитывание с начала ---
-        if self.load_track(index).is_err() {
-            return;
+        self.start_worker(dec, src_rate);
+
+        // Позиция отсчитывается от точки перемотки.
+        {
+            let mut inner = match self.shared.inner.lock() {
+                Ok(i) => i,
+                Err(_) => return,
+            };
+            inner.position_base_ms = (target * 1000.0) as i32;
         }
-
-        let target_frames = (seconds.max(0.0) * OUTPUT_SAMPLE_RATE as f32) as usize;
-        let mut inner = match self.inner.lock() {
-            Ok(i) => i,
-            Err(_) => return,
-        };
-
-        // Пропускаем сэмплы до нужной позиции.
-        let mut skipped = 0usize;
-        let mut scratch = vec![0f32; 8192];
-        while skipped < target_frames {
-            Self::fill_ring(&mut inner);
-            if inner.available == 0 {
-                break;
-            }
-            // scratch на 4096 фреймов.
-            let want = ((target_frames - skipped) / 1024).clamp(1, 8) * 1024;
-            let n = inner.pop(&mut scratch, want.min(4096));
-            if n == 0 {
-                break;
-            }
-            skipped += n;
-        }
-        inner.frames_read = skipped as u64;
-        inner.limiter.reset();
-
-        let secs = skipped as f64 / OUTPUT_SAMPLE_RATE as f64;
-        self.position.store((secs * 1000.0) as i32, Ordering::Relaxed);
+        self.position.store((target * 1000.0) as i32, Ordering::Relaxed);
     }
 
-    /// Обрабатывает PCM с микрофона: применяет гейн + басбуст + лимитер.
+    /// Обрабатывает PCM с микрофона: применяет гейн + басбуст.
     /// Используется для мониторинга «как слышат другие».
     ///
     /// Компрессор и EQ здесь отключены: для мониторинга важна честность
     /// сигнала, а не «продавливание» громкости.
     pub fn process_mic_pcm(&self, input: &[i16]) -> Vec<i16> {
-        let mut dsp = Dsp::new(44_100);
+        let Ok(mut dsp) = self.mic_dsp.lock() else {
+            return input.to_vec();
+        };
         dsp.set_compressor_enabled(false);
         dsp.set_volume_percent(self.volume_percent());
         dsp.set_bass_boost(
@@ -506,6 +573,92 @@ impl Player {
             .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
             .collect()
     }
+}
+
+/// Поток декодирования: читает файл, ресемплит, кладёт в кольцо.
+fn decode_worker(
+    shared: Arc<Shared>,
+    mut dec: decoder::StreamingDecoder,
+    src_rate: u32,
+    generation: u64,
+    stop: Arc<AtomicBool>,
+) {
+    let mut resampler = if src_rate == OUTPUT_SAMPLE_RATE {
+        None
+    } else {
+        Some(SincResampler::new(src_rate, OUTPUT_SAMPLE_RATE, 2))
+    };
+
+    let reached_eof = loop {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // Декодируем вне блокировки — это самая долгая операция.
+        let chunk = match dec.next_chunk(CHUNK_FRAMES) {
+            Ok(c) => c,
+            Err(_) => break true,
+        };
+        if chunk.is_empty() {
+            break true;
+        }
+
+        // Ресемплинг в выходную частоту.
+        let ready = match resampler.as_mut() {
+            None => chunk,
+            Some(rs) => {
+                let in_frames = chunk.len() / 2;
+                let estimate =
+                    in_frames * OUTPUT_SAMPLE_RATE as usize / src_rate.max(1) as usize + 256;
+                let mut out = vec![0f32; estimate * 2];
+                let n = rs.process(&chunk, &mut out);
+                out.truncate(n * 2);
+                out
+            }
+        };
+        if ready.is_empty() {
+            break true;
+        }
+
+        let needed = ready.len() / 2;
+
+        // Ждём свободного места в кольце.
+        {
+            let mut inner = match shared.inner.lock() {
+                Ok(i) => i,
+                Err(_) => return,
+            };
+            while inner.free_frames() < needed && !stop.load(Ordering::Relaxed) {
+                let guard = match shared.signal.wait_timeout(inner, Duration::from_millis(100)) {
+                    Ok((g, _)) => g,
+                    Err(e) => {
+                        inner = e.into_inner().0;
+                        break;
+                    }
+                };
+                inner = guard;
+            }
+            if stop.load(Ordering::Relaxed) || inner.generation != generation {
+                return;
+            }
+            inner.push(&ready);
+        }
+
+        // Данные появились — будим поток аудио.
+        shared.signal.notify_all();
+    };
+
+    // Помечаем конец файла (только если трек всё ещё актуален).
+    {
+        let mut inner = match shared.inner.lock() {
+            Ok(i) => i,
+            Err(_) => return,
+        };
+        if inner.generation == generation {
+            inner.eof = reached_eof;
+        }
+    }
+    shared.signal.notify_all();
 }
 
 impl Default for Player {
@@ -577,6 +730,13 @@ mod tests {
     }
 
     #[test]
+    fn empty_playlist_reports_eof() {
+        let p = Player::new();
+        // Без загруженного трека поток данных пуст — конец.
+        assert!(p.read_pcm(512).is_empty());
+    }
+
+    #[test]
     fn ring_buffer_push_and_pop() {
         let mut inner = PlayerInner::new();
         let samples: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.01).sin()).collect();
@@ -598,5 +758,138 @@ mod tests {
         let written = inner.push(&huge);
         assert_eq!(written, RING_CAPACITY_FRAMES);
         assert_eq!(inner.available, RING_CAPACITY_FRAMES);
+    }
+
+    #[test]
+    fn ring_buffer_is_fifo() {
+        let mut inner = PlayerInner::new();
+        inner.push(&[0.1, 0.1, 0.2, 0.2, 0.3, 0.3]);
+        let mut out = vec![0f32; 4];
+        let n = inner.pop(&mut out, 2);
+        assert_eq!(n, 2);
+        assert!((out[0] - 0.1).abs() < 1e-6);
+        assert!((out[2] - 0.2).abs() < 1e-6);
+    }
+
+    // --- Интеграционные тесты с настоящим аудиофайлом ---
+
+    /// Пишет WAV-файл с синусоидой (44.1 кГц, стерео, 16 бит).
+    fn write_test_wav(path: &std::path::Path, seconds: f32) {
+        let sample_rate = 44_100u32;
+        let total = (sample_rate as f32 * seconds) as u32;
+        let channels = 2u16;
+        let bits = 16u16;
+        let block_align = channels * bits / 8;
+        let data_bytes = total * block_align as u32;
+
+        let mut data = Vec::with_capacity(data_bytes as usize);
+        for i in 0..total {
+            let v = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sample_rate as f32).sin();
+            let s = (v * 20000.0) as i16;
+            data.extend_from_slice(&s.to_le_bytes());
+            data.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * block_align as u32).to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&bits.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.extend_from_slice(&data);
+
+        std::fs::write(path, wav).unwrap();
+    }
+
+    #[test]
+    fn player_streams_a_real_wav_file() {
+        let path = std::env::temp_dir().join("mp_stream_test.wav");
+        write_test_wav(&path, 2.0);
+
+        let p = Player::new();
+        p.set_playlist(vec![path.to_string_lossy().to_string()]);
+        assert!(p.load_track(0).is_ok(), "трек должен загрузиться");
+
+        // Первый блок должен прийти сразу (декодер уже набил кольцо).
+        let first = p.read_pcm(1024);
+        assert!(!first.is_empty(), "первый блок PCM не должен быть пустым");
+        assert_eq!(first.len(), 2048, "блок должен быть стерео");
+
+        // Суммарно читаем больше, чем есть в файле (2 с = 88200 фреймов).
+        let mut total = first.len() / 2;
+        let mut empty = 0;
+        while total < 200_000 {
+            let block = p.read_pcm(4096);
+            if block.is_empty() {
+                empty += 1;
+                if empty > 3 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            empty = 0;
+            total += block.len() / 2;
+        }
+
+        // Должно быть примерно 88200 фреймов (2 секунды).
+        let expected = 88_200;
+        let diff = (total as i64 - expected as i64).abs();
+        assert!(
+            diff < 2000,
+            "ожидалось ~{} фреймов, получено {}",
+            expected,
+            total
+        );
+
+        // Позиция должна соответствовать прочитанному.
+        assert!(p.position_ms() > 1900, "позиция: {}", p.position_ms());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn eq_presets_are_applied() {
+        let p = Player::new();
+        for (index, (low, mid, high)) in EQ_PRESETS.iter().enumerate() {
+            assert!(p.set_eq_preset(index as i32));
+            assert_eq!(p.eq_low_db(), *low);
+            assert_eq!(p.eq_mid_db(), *mid);
+            assert_eq!(p.eq_high_db(), *high);
+        }
+    }
+
+    #[test]
+    fn invalid_eq_preset_index_is_rejected() {
+        let p = Player::new();
+        assert!(!p.set_eq_preset(-1));
+        assert!(!p.set_eq_preset(999));
+    }
+
+    #[test]
+    fn seeking_restarts_the_stream_at_new_position() {
+        let path = std::env::temp_dir().join("mp_seek_test.wav");
+        write_test_wav(&path, 5.0);
+
+        let p = Player::new();
+        p.set_playlist(vec![path.to_string_lossy().to_string()]);
+        assert!(p.load_track(0).is_ok());
+
+        p.seek_seconds(3.0);
+        assert_eq!(p.position_ms(), 3000, "позиция после перемотки");
+
+        // Данные должны продолжаться.
+        let block = p.read_pcm(4096);
+        assert!(!block.is_empty(), "после перемотки должен идти звук");
+
+        let _ = std::fs::remove_file(&path);
     }
 }

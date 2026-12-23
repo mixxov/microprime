@@ -354,6 +354,48 @@ pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getBassStre
     player().bass_strength()
 }
 
+/// `MicroPrimeNative.isEof()` -> boolean
+///
+/// Декодер дочитал файл — пора переходить к следующему треку.
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_isEof(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if player().is_eof() {
+        1
+    } else {
+        0
+    }
+}
+
+/// `MicroPrimeNative.setEqPreset(int index)` -> boolean
+///
+/// Применяет встроенный пресет эквалайзера.
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setEqPreset(
+    _env: JNIEnv,
+    _class: JClass,
+    index: jint,
+) -> jboolean {
+    if player().set_eq_preset(index) {
+        1
+    } else {
+        0
+    }
+}
+
+/// `MicroPrimeNative.getLevel()` -> int
+///
+/// Уровень сигнала (RMS) последнего блока, 0..100.
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getLevel(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().level()
+}
+
 /// `MicroPrimeNative.setBassStrength(int strength)` -> void
 #[no_mangle]
 pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setBassStrength(

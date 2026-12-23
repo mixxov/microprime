@@ -10,9 +10,11 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.microprime.app.MainActivity
 import com.microprime.app.R
+import com.microprime.app.SetupActivity
 import com.microprime.app.data.Prefs
 
 /**
@@ -30,6 +32,20 @@ class FloatingService : Service() {
     private var player: AudioPlayer? = null
     private var monitor: MicMonitor? = null
     private var watcher: AppWatcher? = null
+
+    /** Управление аудиофокусом — чтобы не перебивать другие приложения. */
+    private var focus: AudioFocusController? = null
+
+    /** Была ли музыка запущена до потери фокуса (чтобы возобновить). */
+    private var resumeAfterFocus = false
+
+    /**
+     * WakeLock, удерживающий CPU при выключенном экране.
+     *
+     * Без него Android усыпляет процесс, и поток рендеринга встаёт —
+     * музыка «замирает» в наушниках, как только пользователь гасит экран.
+     */
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -74,10 +90,41 @@ class FloatingService : Service() {
         // контролы и название текущего трека.
         startForegroundCompat()
 
-        val w = FloatingWindow(this, audioPlayer, micMonitor) {
+        // Держим CPU включённой, пока сервис жив.
+        acquireWakeLock()
+
+        // Забираем аудиофокус: при входящем звонке музыка приглушится,
+        // а не будет ломать разговор.
+        val fc = AudioFocusController(this)
+        fc.onFocusLost = { action ->
+            when (action) {
+                AudioFocusController.LossAction.PAUSE -> {
+                    resumeAfterFocus = player?.isPlaying() == true
+                    player?.pause()
+                }
+                AudioFocusController.LossAction.DUCK -> {
+                    player?.setDuck(0.2f)
+                }
+            }
+            updateNotification()
+        }
+        fc.onFocusGained = {
+            player?.setDuck(1f)
+            if (resumeAfterFocus) {
+                resumeAfterFocus = false
+                player?.play()
+            }
+        }
+        focus = fc
+        fc.request()
+
+        val w = FloatingWindow(this, audioPlayer, micMonitor, {
             // Пользователь закрыл окно — останавливаем сервис.
             stopSelf()
-        }
+        }, {
+            // Кнопка «настройки» — открываем экран выбора приложений и музыки.
+            openSettings()
+        })
         window = w
         // По умолчанию показываем свёрнутую плавающую иконку.
         w.show()
@@ -170,11 +217,53 @@ class FloatingService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
+        focus?.abandon()
         watcher?.stop()
         window?.destroy()
         monitor?.stop()
         player?.release()
         super.onDestroy()
+    }
+
+    /** Открывает экран настроек (приложения / музыка / звук). */
+    private fun openSettings() {
+        try {
+            val intent = Intent(this, SetupActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            startActivity(intent)
+        } catch (t: Throwable) {
+            // Игнорируем.
+        }
+    }
+
+    /** Захватывает WakeLock (без таймаута — освобождаем вручную). */
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val lock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "MicroPrime:AudioPlayback"
+            )
+            // Таймаут на 3 часа — страховка от утечки, если onDestroy не вызвать.
+            lock.setReferenceCounted(false)
+            lock.acquire(3 * 60 * 60 * 1000L)
+            wakeLock = lock
+        } catch (t: Throwable) {
+            // На некоторых прошивках WakeLock запрещён — не критично.
+            wakeLock = null
+        }
+    }
+
+    /** Освобождает WakeLock. */
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        } catch (t: Throwable) {
+            // Игнорируем.
+        }
+        wakeLock = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -259,6 +348,12 @@ class FloatingService : Service() {
             "Стоп",
             servicePendingIntent(ACTION_STOP, 4)
         )
+        // Кнопка «настройки» — открыть экран выбора приложений и музыки.
+        builder.addAction(
+            R.drawable.ic_settings,
+            "Настройки",
+            settingsPendingIntent()
+        )
 
         val built = builder.build()
         notificationManager.notify(1001, built)
@@ -287,6 +382,18 @@ class FloatingService : Service() {
         return PendingIntent.getService(
             this,
             requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    /** PendingIntent на экран настроек. */
+    private fun settingsPendingIntent(): PendingIntent {
+        val intent = Intent(this, SetupActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return PendingIntent.getActivity(
+            this,
+            5,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
