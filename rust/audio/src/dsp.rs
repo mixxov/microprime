@@ -311,6 +311,12 @@ pub struct Dsp {
     comp_makeup: f32,
     /// Включён ли компрессор (для микрофона выключаем — там нужна честность).
     comp_enabled: bool,
+    /// Включён ли жёсткий soft-clip на выходе DSP.
+    ///
+    /// Для основного пути воспроизведения его быть не должно: там дальше
+    /// стоит лимитер с look-ahead, и soft_clip до него исказил бы сигнал.
+    /// Для микрофона (где лимитера нет) — нужен как страховка.
+    clip_enabled: bool,
 }
 
 impl Dsp {
@@ -335,7 +341,13 @@ impl Dsp {
             comp_gain: 1.0,
             comp_makeup: 1.0,
             comp_enabled: true,
+            clip_enabled: false,
         }
+    }
+
+    /// Включает/выключает жёсткий soft-clip на выходе.
+    pub fn set_clip_enabled(&mut self, enabled: bool) {
+        self.clip_enabled = enabled;
     }
 
     /// Включает/выключает компрессор.
@@ -470,10 +482,23 @@ impl Dsp {
         // 4) Компрессор (считаем по RMS уже обработанного сигнала).
         self.update_compressor(buf);
 
-        // 5) Гейн пользователя + makeup + лимитер.
+        // 5) Гейн пользователя + makeup компрессора.
+        //
+        // Здесь НЕТ soft_clip: жёсткое ограничение до лимитера исказило бы
+        // сигнал, и лимитер с look-ahead уже не смог бы ничего исправить.
+        // Финальную защиту от клиппинга делает лимитер (см. limiter.rs).
         let total = self.gain * self.comp_gain * self.comp_makeup;
-        for s in buf.iter_mut() {
-            *s = soft_clip(*s * total);
+        if (total - 1.0).abs() > 1e-6 {
+            for s in buf.iter_mut() {
+                *s *= total;
+            }
+        }
+
+        // 6) Soft-clip — только там, где дальше нет лимитера (микрофон).
+        if self.clip_enabled {
+            for s in buf.iter_mut() {
+                *s = soft_clip(*s);
+            }
         }
     }
 }
@@ -557,15 +582,35 @@ mod tests {
 
     #[test]
     fn output_never_exceeds_range() {
+        // DSP сам по себе не клиппит: финальную защиту делает лимитер
+        // (см. limiter.rs). Здесь проверяем, что при включённом
+        // soft_clip (режим микрофона) выход всё равно в диапазоне.
         let mut d = Dsp::new(44_100);
         d.set_volume_percent(500);
         d.set_bass_boost(true, 100);
         d.set_eq(12.0, 12.0, 12.0);
+        d.set_clip_enabled(true);
         let mut buf: Vec<f32> = (0..2048).map(|i| (i as f32 * 0.01).sin()).collect();
         d.process_buffer(&mut buf);
         for s in buf {
             assert!(s.abs() <= 1.0001);
         }
+    }
+
+    #[test]
+    fn dsp_without_clip_can_exceed_unit_range() {
+        // Это ожидаемо: усиление 500% обязано давать сигнал больше 1.0,
+        // иначе громкость 1-500% была бы бессмысленной.
+        let mut d = Dsp::new(44_100);
+        d.set_volume_percent(500);
+        d.set_compressor_enabled(false);
+        let mut buf = vec![0.5f32; 64];
+        d.process_buffer(&mut buf);
+        assert!(
+            buf[0].abs() > 1.0,
+            "на 500% сигнал должен выходить за единицу, got {}",
+            buf[0]
+        );
     }
 
     #[test]

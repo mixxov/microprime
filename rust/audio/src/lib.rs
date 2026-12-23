@@ -568,6 +568,8 @@ impl Player {
             return input.to_vec();
         };
         dsp.set_compressor_enabled(false);
+        // Для микрофона лимитера нет — soft-clip здесь единственная защита.
+        dsp.set_clip_enabled(true);
         dsp.set_volume_percent(self.volume_percent());
         dsp.set_bass_boost(
             self.bass_enabled.load(Ordering::Relaxed),
