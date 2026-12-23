@@ -36,6 +36,10 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
         const val KEY_SOUNDPAD_MODE = "soundpad_mode"
         const val KEY_SHUFFLE = "shuffle"
         const val KEY_REPEAT = "repeat"
+        const val KEY_REVERB_ENABLED = "reverb_enabled"
+        const val KEY_REVERB_ROOM = "reverb_room"
+        const val KEY_REVERB_DAMPING = "reverb_damping"
+        const val KEY_REVERB_WET = "reverb_wet"
 
         @Volatile
         private var instance: Prefs? = null
@@ -147,6 +151,28 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
     var repeat: Boolean
         get() = prefs.getBoolean(KEY_REPEAT, true)
         set(value) = prefs.edit().putBoolean(KEY_REPEAT, value).apply()
+
+    // --- Реверберация («эффект зала») ---
+
+    /** Реверберация включена. */
+    var reverbEnabled: Boolean
+        get() = prefs.getBoolean(KEY_REVERB_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_REVERB_ENABLED, value).apply()
+
+    /** Размер «комнаты» (0..100). */
+    var reverbRoomSize: Int
+        get() = prefs.getInt(KEY_REVERB_ROOM, 70).coerceIn(0, 100)
+        set(value) = prefs.edit().putInt(KEY_REVERB_ROOM, value.coerceIn(0, 100)).apply()
+
+    /** Затухание верхов в хвосте (0..100). */
+    var reverbDamping: Int
+        get() = prefs.getInt(KEY_REVERB_DAMPING, 40).coerceIn(0, 100)
+        set(value) = prefs.edit().putInt(KEY_REVERB_DAMPING, value.coerceIn(0, 100)).apply()
+
+    /** Доля реверберации в выходе (0..100). */
+    var reverbWet: Int
+        get() = prefs.getInt(KEY_REVERB_WET, 25).coerceIn(0, 100)
+        set(value) = prefs.edit().putInt(KEY_REVERB_WET, value.coerceIn(0, 100)).apply()
 
     // --- Онбординг ---
 

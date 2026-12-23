@@ -502,6 +502,50 @@ class AudioPlayer {
         onSettingsChanged?.invoke()
     }
 
+    // --- Реверберация («эффект зала») ---
+
+    /** Включена ли реверберация. */
+    @Volatile
+    var reverbEnabled: Boolean = false
+        private set
+
+    /** Размер «комнаты» (0..100). */
+    @Volatile
+    var reverbRoomSize: Int = 70
+        private set
+
+    /** Затухание верхов в хвосте (0..100). */
+    @Volatile
+    var reverbDamping: Int = 40
+        private set
+
+    /** Доля реверберации в выходе (0..100). */
+    @Volatile
+    var reverbWet: Int = 25
+        private set
+
+    /**
+     * Настройки реверберации.
+     *
+     * В ядро уходит одним вызовом — так параметры не разъезжаются
+     * между слоями (аналог пресетов EQ).
+     */
+    fun setReverb(enabled: Boolean, roomSize: Int, damping: Int, wet: Int) {
+        reverbEnabled = enabled
+        reverbRoomSize = roomSize.coerceIn(0, 100)
+        reverbDamping = damping.coerceIn(0, 100)
+        reverbWet = wet.coerceIn(0, 100)
+        if (coreReady) {
+            MicroPrimeNative.setReverb(
+                reverbEnabled,
+                reverbRoomSize,
+                reverbDamping,
+                reverbWet
+            )
+        }
+        onSettingsChanged?.invoke()
+    }
+
     /** Название трека из тегов (если декодер его прочитал). */
     fun trackTitle(): String = if (coreReady) {
         MicroPrimeNative.getTrackTitle().trim()

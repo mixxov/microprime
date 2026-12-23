@@ -32,6 +32,7 @@ pub mod jni_bridge;
 pub mod limiter;
 pub mod mic_normalizer;
 pub mod resampler;
+pub mod reverb;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -101,6 +102,14 @@ pub struct Player {
     eq_mid_db: AtomicI32,
     eq_high_db: AtomicI32,
     stereo_width: AtomicI32,
+    /// Реверберация включена.
+    reverb_enabled: AtomicBool,
+    /// Размер «комнаты» реверберации (0..100).
+    reverb_room_size: AtomicI32,
+    /// Затухание верхов в реверберации (0..100).
+    reverb_damping: AtomicI32,
+    /// Доля реверберации в выходе (0..100).
+    reverb_wet: AtomicI32,
     /// Метаданные текущего трека.
     track_meta: Mutex<decoder::TrackMeta>,
     /// DSP для мониторинга микрофона (создаётся один раз).
@@ -275,6 +284,10 @@ impl Player {
             eq_mid_db: AtomicI32::new(0),
             eq_high_db: AtomicI32::new(0),
             stereo_width: AtomicI32::new(100),
+            reverb_enabled: AtomicBool::new(false),
+            reverb_room_size: AtomicI32::new(70),
+            reverb_damping: AtomicI32::new(40),
+            reverb_wet: AtomicI32::new(25),
             track_meta: Mutex::new(decoder::TrackMeta::default()),
             mic_dsp: Mutex::new(Dsp::new(44_100)),
             mic_normalizer: Mutex::new(MicNormalizer::new()),
@@ -381,6 +394,48 @@ impl Player {
         self.stereo_width.load(Ordering::Relaxed)
     }
 
+    /// Настройки реверберации задаются одним вызовом — так меньше
+    /// рассинхронизации между слоями.
+    pub fn set_reverb(&self, enabled: bool, room_size: i32, damping: i32, wet: i32) {
+        let room = room_size.clamp(0, 100) as f32 / 100.0;
+        let damp = damping.clamp(0, 100) as f32 / 100.0;
+        let w = wet.clamp(0, 100) as f32 / 100.0;
+
+        self.reverb_enabled.store(enabled, Ordering::Relaxed);
+        self.reverb_room_size
+            .store(room_size.clamp(0, 100), Ordering::Relaxed);
+        self.reverb_damping
+            .store(damping.clamp(0, 100), Ordering::Relaxed);
+        self.reverb_wet.store(wet.clamp(0, 100), Ordering::Relaxed);
+
+        if let Ok(mut inner) = self.shared.inner.lock() {
+            inner.dsp.set_reverb_enabled(enabled);
+            inner.dsp.set_reverb_room_size(room);
+            inner.dsp.set_reverb_damping(damp);
+            inner.dsp.set_reverb_wet(w);
+        }
+    }
+
+    /// Включена ли реверберация.
+    pub fn reverb_enabled(&self) -> bool {
+        self.reverb_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Размер «комнаты» (0..100).
+    pub fn reverb_room_size(&self) -> i32 {
+        self.reverb_room_size.load(Ordering::Relaxed)
+    }
+
+    /// Затухание верхов (0..100).
+    pub fn reverb_damping(&self) -> i32 {
+        self.reverb_damping.load(Ordering::Relaxed)
+    }
+
+    /// Доля реверберации в выходе (0..100).
+    pub fn reverb_wet(&self) -> i32 {
+        self.reverb_wet.load(Ordering::Relaxed)
+    }
+
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
     }
@@ -451,6 +506,14 @@ impl Player {
             inner
                 .dsp
                 .set_stereo_width(self.stereo_width() as f32 / 100.0);
+            inner.dsp.set_reverb_enabled(self.reverb_enabled());
+            inner
+                .dsp
+                .set_reverb_room_size(self.reverb_room_size() as f32 / 100.0);
+            inner
+                .dsp
+                .set_reverb_damping(self.reverb_damping() as f32 / 100.0);
+            inner.dsp.set_reverb_wet(self.reverb_wet() as f32 / 100.0);
             inner.generation
         };
 

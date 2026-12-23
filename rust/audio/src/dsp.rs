@@ -317,6 +317,8 @@ pub struct Dsp {
     /// стоит лимитер с look-ahead, и soft_clip до него исказил бы сигнал.
     /// Для микрофона (где лимитера нет) — нужен как страховка.
     clip_enabled: bool,
+    /// Реверберация («эффект зала»).
+    reverb: crate::reverb::Reverb,
 }
 
 impl Dsp {
@@ -342,7 +344,28 @@ impl Dsp {
             comp_makeup: 1.0,
             comp_enabled: true,
             clip_enabled: false,
+            reverb: crate::reverb::Reverb::new(sr as u32),
         }
+    }
+
+    /// Включает/выключает реверберацию.
+    pub fn set_reverb_enabled(&mut self, enabled: bool) {
+        self.reverb.set_enabled(enabled);
+    }
+
+    /// Размер «комнаты» реверберации (0..1).
+    pub fn set_reverb_room_size(&mut self, value: f32) {
+        self.reverb.set_room_size(value);
+    }
+
+    /// Затухание верхов в реверберации (0..1).
+    pub fn set_reverb_damping(&mut self, value: f32) {
+        self.reverb.set_damping(value);
+    }
+
+    /// Доля реверберации в выходе (0..1).
+    pub fn set_reverb_wet(&mut self, value: f32) {
+        self.reverb.set_wet(value);
     }
 
     /// Включает/выключает жёсткий soft-clip на выходе.
@@ -479,7 +502,13 @@ impl Dsp {
             }
         }
 
-        // 4) Компрессор (считаем по RMS уже обработанного сигнала).
+        // 4) Реверберация («эффект зала»).
+        //
+        // Ставим её ДО компрессора: компрессор не должен сжимать
+        // реверберационный хвост — иначе он звучит как «приглушённый».
+        self.reverb.process(buf);
+
+        // 5) Компрессор (считаем по RMS уже обработанного сигнала).
         self.update_compressor(buf);
 
         // 5) Гейн пользователя + makeup компрессора.

@@ -137,6 +137,12 @@ private fun SetupScreen(
     var eqHigh by remember { mutableStateOf(prefs.eqHigh) }
     var stereo by remember { mutableStateOf(prefs.stereoWidth) }
 
+    // --- Реверберация ---
+    var reverbEnabled by remember { mutableStateOf(prefs.reverbEnabled) }
+    var reverbRoom by remember { mutableStateOf(prefs.reverbRoomSize) }
+    var reverbDamping by remember { mutableStateOf(prefs.reverbDamping) }
+    var reverbWet by remember { mutableStateOf(prefs.reverbWet) }
+
     // --- Режим воспроизведения ---
     var soundpad by remember { mutableStateOf(prefs.soundpadMode) }
     var shuffle by remember { mutableStateOf(prefs.shuffle) }
@@ -207,6 +213,10 @@ private fun SetupScreen(
                         prefs.soundpadMode = soundpad
                         prefs.shuffle = shuffle
                         prefs.repeat = repeat
+                        prefs.reverbEnabled = reverbEnabled
+                        prefs.reverbRoomSize = reverbRoom
+                        prefs.reverbDamping = reverbDamping
+                        prefs.reverbWet = reverbWet
 
                         // Применяем к живому ядру, если оно доступно.
                         if (MicroPrimeNative.isAvailable) {
@@ -215,6 +225,12 @@ private fun SetupScreen(
                             MicroPrimeNative.setBassBoost(bass > 0, bass)
                             MicroPrimeNative.setEq(eqLow, eqMid, eqHigh)
                             MicroPrimeNative.setStereoWidth(stereo)
+                            MicroPrimeNative.setReverb(
+                                reverbEnabled,
+                                reverbRoom,
+                                reverbDamping,
+                                reverbWet
+                            )
                         }
 
                         if (selectedTracks.isEmpty()) {
@@ -315,6 +331,14 @@ private fun SetupScreen(
                     },
                     stereo = stereo,
                     onStereoChange = { stereo = it },
+                    reverbEnabled = reverbEnabled,
+                    onReverbEnabledChange = { reverbEnabled = it },
+                    reverbRoom = reverbRoom,
+                    onReverbRoomChange = { reverbRoom = it },
+                    reverbDamping = reverbDamping,
+                    onReverbDampingChange = { reverbDamping = it },
+                    reverbWet = reverbWet,
+                    onReverbWetChange = { reverbWet = it },
                 )
                 else -> PlaylistTab(
                     soundpad = soundpad,
@@ -434,6 +458,14 @@ private fun SoundTab(
     onEqChange: (Int, Int, Int) -> Unit,
     stereo: Int,
     onStereoChange: (Int) -> Unit,
+    reverbEnabled: Boolean,
+    onReverbEnabledChange: (Boolean) -> Unit,
+    reverbRoom: Int,
+    onReverbRoomChange: (Int) -> Unit,
+    reverbDamping: Int,
+    onReverbDampingChange: (Int) -> Unit,
+    reverbWet: Int,
+    onReverbWetChange: (Int) -> Unit,
 ) {
     Column(
         Modifier
@@ -521,6 +553,45 @@ private fun SoundTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Spacer(Modifier.height(18.dp))
+
+        // --- Реверберация («эффект зала») ---
+        SwitchRow(
+            icon = Icons.Filled.Landscape,
+            title = "Эффект зала",
+            subtitle = "Пространственная реверберация — звук становится объёмным",
+            checked = reverbEnabled,
+            onChange = onReverbEnabledChange,
+        )
+
+        if (reverbEnabled) {
+            Spacer(Modifier.height(10.dp))
+
+            SectionTitle("Размер комнаты", "$reverbRoom%")
+            Slider(
+                value = reverbRoom.toFloat(),
+                onValueChange = { onReverbRoomChange(it.toInt()) },
+                valueRange = 0f..100f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            SectionTitle("Затухание верхов", "$reverbDamping%")
+            Slider(
+                value = reverbDamping.toFloat(),
+                onValueChange = { onReverbDampingChange(it.toInt()) },
+                valueRange = 0f..100f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            SectionTitle("Доля реверберации", "$reverbWet%")
+            Slider(
+                value = reverbWet.toFloat(),
+                onValueChange = { onReverbWetChange(it.toInt()) },
+                valueRange = 0f..100f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
 
         Spacer(Modifier.height(24.dp))
     }

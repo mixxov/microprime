@@ -63,6 +63,7 @@ class PlayerView(
         // Вкладки.
         private const val TAB_PLAYER = 0
         private const val TAB_EQ = 1
+        private const val TAB_FX = 2
 
         // Зоны нажатия.
         private const val ZONE_NONE = 0
@@ -92,6 +93,11 @@ class PlayerView(
         private const val ZONE_SETTINGS = 24
         private const val ZONE_VOL_PRESET = 25
         private const val ZONE_SHUFFLE = 26
+        private const val ZONE_TAB_FX = 27
+        private const val ZONE_REVERB_TOGGLE = 28
+        private const val ZONE_REVERB_ROOM = 29
+        private const val ZONE_REVERB_DAMPING = 30
+        private const val ZONE_REVERB_WET = 31
 
         /** Быстрые пресеты громкости (в процентах). */
         private val VOL_PRESETS = intArrayOf(100, 200, 300, 500)
@@ -158,6 +164,10 @@ class PlayerView(
     private var soundpadMode = true
     private var repeatEnabled = true
     private var shuffleEnabled = false
+    private var reverbEnabled = false
+    private var reverbRoomSize = 70
+    private var reverbDamping = 40
+    private var reverbWet = 25
     private var progress = 0f
     private var durationMs = 0
     private var positionMs = 0
@@ -177,6 +187,11 @@ class PlayerView(
     private var monitorRect = RectF()
     private var repeatRect = RectF()
     private var shuffleRect = RectF()
+    private var tabFxRect = RectF()
+    private var reverbToggleRect = RectF()
+
+    /** Прямоугольники ползунков реверберации (по названию параметра). */
+    private val reverbSliderRects = mutableMapOf<String, RectF>()
     private var headerRect = RectF()
     private var progressRect = RectF()
     private var tabPlayerRect = RectF()
@@ -308,17 +323,64 @@ class PlayerView(
         val tabY = dp(48f)
         val tabH = dp(26f)
         val tabGap = dp(6f)
-        val tabW = (w - pad * 2 - tabGap) / 2f
+        val tabW = (w - pad * 2 - tabGap * 2) / 3f
         tabPlayerRect = RectF(pad, tabY, pad + tabW, tabY + tabH)
-        tabEqRect = RectF(pad + tabW + tabGap, tabY, w - pad, tabY + tabH)
+        tabEqRect = RectF(pad + tabW + tabGap, tabY, pad + tabW * 2 + tabGap, tabY + tabH)
+        tabFxRect = RectF(
+            pad + tabW * 2 + tabGap * 2, tabY, w - pad, tabY + tabH
+        )
         drawTab(canvas, tabPlayerRect, "Плеер", tab == TAB_PLAYER)
         drawTab(canvas, tabEqRect, "Эквалайзер", tab == TAB_EQ)
+        drawTab(canvas, tabFxRect, "Эффекты", tab == TAB_FX)
 
-        if (tab == TAB_EQ) {
-            drawEqTab(canvas, w, pad)
-        } else {
-            drawPlayerTab(canvas, w, pad)
+        when (tab) {
+            TAB_EQ -> drawEqTab(canvas, w, pad)
+            TAB_FX -> drawFxTab(canvas, w, pad)
+            else -> drawPlayerTab(canvas, w, pad)
         }
+    }
+
+    // --- Вкладка «Эффекты» ---
+
+    private fun drawFxTab(canvas: Canvas, w: Float, pad: Float) {
+        textSmallPaint.textSize = dp(11f)
+        textSmallPaint.color = TEXT_DIM
+        canvas.drawText("Эффекты", pad, dp(86f), textSmallPaint)
+
+        // --- Реверберация: переключатель ---
+        val revH = dp(28f)
+        val revTop = dp(94f)
+        reverbToggleRect = RectF(pad, revTop, w - pad, revTop + revH)
+        drawToggle(canvas, reverbToggleRect, "Эффект зала", reverbEnabled)
+
+        // --- Ползунки реверберации ---
+        val sliders = listOf(
+            Triple("Комната", reverbRoomSize, dp(140f)),
+            Triple("Темнота", reverbDamping, dp(184f)),
+            Triple("Микс", reverbWet, dp(228f))
+        )
+
+        reverbSliderRects.clear()
+        for ((label, value, labelY) in sliders) {
+            canvas.drawText(label, pad, labelY, textSmallPaint)
+            val vText = "$value%"
+            textPaint.textSize = dp(13f)
+            textPaint.color = if (value != 0) ACCENT else TEXT_DIM
+            canvas.drawText(vText, w - pad - textPaint.measureText(vText), labelY, textPaint)
+
+            val sliderY = labelY + dp(16f)
+            val rect = RectF(pad, sliderY - dp(9f), w - pad, sliderY + dp(9f))
+            reverbSliderRects[label] = rect
+            drawSlider(canvas, rect, sliderY, value / 100f)
+        }
+
+        // --- Подсказка ---
+        textSmallPaint.textSize = dp(10f)
+        textSmallPaint.color = TEXT_DIM
+        canvas.drawText(
+            "Реверберация добавляет объём — как звук в комнате",
+            pad, dp(290f), textSmallPaint
+        )
     }
 
     // --- Вкладка «Плеер» ---
@@ -864,7 +926,9 @@ class PlayerView(
                 when (pressedZone) {
                     ZONE_VOL_SLIDER, ZONE_BASS_SLIDER,
                     ZONE_EQ_LOW_SLIDER, ZONE_EQ_MID_SLIDER,
-                    ZONE_EQ_HIGH_SLIDER, ZONE_STEREO -> applySlider(pressedZone, event.x)
+                    ZONE_EQ_HIGH_SLIDER, ZONE_STEREO,
+                    ZONE_REVERB_ROOM, ZONE_REVERB_DAMPING,
+                    ZONE_REVERB_WET -> applySlider(pressedZone, event.x)
                 }
                 return true
             }
@@ -873,7 +937,9 @@ class PlayerView(
                 when (pressedZone) {
                     ZONE_VOL_SLIDER, ZONE_BASS_SLIDER,
                     ZONE_EQ_LOW_SLIDER, ZONE_EQ_MID_SLIDER,
-                    ZONE_EQ_HIGH_SLIDER, ZONE_STEREO -> {
+                    ZONE_EQ_HIGH_SLIDER, ZONE_STEREO,
+                    ZONE_REVERB_ROOM, ZONE_REVERB_DAMPING,
+                    ZONE_REVERB_WET -> {
                         applySlider(pressedZone, event.x)
                         return true
                     }
@@ -923,6 +989,7 @@ class PlayerView(
         if (settingsRect.contains(x, y)) return ZONE_SETTINGS
         if (tabPlayerRect.contains(x, y)) return ZONE_TAB_PLAYER
         if (tabEqRect.contains(x, y)) return ZONE_TAB_EQ
+        if (tabFxRect.contains(x, y)) return ZONE_TAB_FX
         if (tab == TAB_EQ) {
             if (eqLowSliderRect.contains(x, y)) return ZONE_EQ_LOW_SLIDER
             if (eqMidSliderRect.contains(x, y)) return ZONE_EQ_MID_SLIDER
@@ -934,6 +1001,13 @@ class PlayerView(
                     return ZONE_EQ_PRESET
                 }
             }
+            return ZONE_NONE
+        }
+        if (tab == TAB_FX) {
+            if (reverbToggleRect.contains(x, y)) return ZONE_REVERB_TOGGLE
+            if (reverbSliderRects["Комната"]?.contains(x, y) == true) return ZONE_REVERB_ROOM
+            if (reverbSliderRects["Темнота"]?.contains(x, y) == true) return ZONE_REVERB_DAMPING
+            if (reverbSliderRects["Микс"]?.contains(x, y) == true) return ZONE_REVERB_WET
             return ZONE_NONE
         }
         if (prevRect.contains(x, y)) return ZONE_PREV
@@ -969,6 +1043,15 @@ class PlayerView(
             }
             ZONE_TAB_EQ -> {
                 tab = TAB_EQ
+                invalidate()
+            }
+            ZONE_TAB_FX -> {
+                tab = TAB_FX
+                invalidate()
+            }
+            ZONE_REVERB_TOGGLE -> {
+                reverbEnabled = !reverbEnabled
+                pushReverb()
                 invalidate()
             }
             ZONE_PREV -> player.previous()
@@ -1079,7 +1162,40 @@ class PlayerView(
                     invalidate()
                 }
             }
+            ZONE_REVERB_ROOM -> {
+                val rect = reverbSliderRects["Комната"] ?: return
+                val ratio = ((x - rect.left) / rect.width()).coerceIn(0f, 1f)
+                val v = (ratio * 100f).roundToInt().coerceIn(0, 100)
+                if (v != reverbRoomSize) {
+                    reverbRoomSize = v
+                    pushReverb()
+                }
+            }
+            ZONE_REVERB_DAMPING -> {
+                val rect = reverbSliderRects["Темнота"] ?: return
+                val ratio = ((x - rect.left) / rect.width()).coerceIn(0f, 1f)
+                val v = (ratio * 100f).roundToInt().coerceIn(0, 100)
+                if (v != reverbDamping) {
+                    reverbDamping = v
+                    pushReverb()
+                }
+            }
+            ZONE_REVERB_WET -> {
+                val rect = reverbSliderRects["Микс"] ?: return
+                val ratio = ((x - rect.left) / rect.width()).coerceIn(0f, 1f)
+                val v = (ratio * 100f).roundToInt().coerceIn(0, 100)
+                if (v != reverbWet) {
+                    reverbWet = v
+                    pushReverb()
+                }
+            }
         }
+    }
+
+    /** Отправляет настройки реверберации в ядро одним вызовом. */
+    private fun pushReverb() {
+        player.setReverb(reverbEnabled, reverbRoomSize, reverbDamping, reverbWet)
+        invalidate()
     }
 
     /** Отправляет текущие значения EQ в Rust-ядро. */
@@ -1146,6 +1262,10 @@ class PlayerView(
         soundpadMode = player.mode == AudioPlayer.MODE_SOUND
         repeatEnabled = player.isRepeatEnabled()
         shuffleEnabled = player.isShuffleEnabled()
+        reverbEnabled = player.reverbEnabled
+        reverbRoomSize = player.reverbRoomSize
+        reverbDamping = player.reverbDamping
+        reverbWet = player.reverbWet
         eqLow = player.eqLow
         eqMid = player.eqMid
         eqHigh = player.eqHigh

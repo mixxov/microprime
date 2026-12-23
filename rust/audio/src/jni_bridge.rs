@@ -406,3 +406,59 @@ pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setBassStre
     let enabled = player().is_bass_enabled() || strength > 0;
     player().set_bass_boost(enabled, strength);
 }
+
+/// `MicroPrimeNative.setReverb(boolean enabled, int room, int damping, int wet)` -> void
+///
+/// Настройки реверберации задаются одним вызовом — так ядро и оболочка
+/// не разъезжаются по параметрам.
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_setReverb(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+    room_size: jint,
+    damping: jint,
+    wet: jint,
+) {
+    player().set_reverb(enabled != 0, room_size, damping, wet);
+}
+
+/// `MicroPrimeNative.isReverbEnabled()` -> boolean
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_isReverbEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if player().reverb_enabled() {
+        1
+    } else {
+        0
+    }
+}
+
+/// `MicroPrimeNative.getReverbRoomSize()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getReverbRoomSize(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().reverb_room_size()
+}
+
+/// `MicroPrimeNative.getReverbDamping()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getReverbDamping(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().reverb_damping()
+}
+
+/// `MicroPrimeNative.getReverbWet()` -> int
+#[no_mangle]
+pub extern "system" fn Java_com_microprime_app_rust_MicroPrimeNative_getReverbWet(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    player().reverb_wet()
+}

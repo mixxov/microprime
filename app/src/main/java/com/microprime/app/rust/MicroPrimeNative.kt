@@ -95,6 +95,25 @@ object MicroPrimeNative {
 
     external fun getStereoWidth(): Int
 
+    // --- Реверберация («эффект зала») ---
+
+    /**
+     * Настройки реверберации одним вызовом:
+     *  * [enabled] — включён ли эффект;
+     *  * [roomSize] — размер «комнаты» (0..100);
+     *  * [damping] — затухание верхов (0..100);
+     *  * [wet] — доля реверберации в выходе (0..100).
+     */
+    external fun setReverb(enabled: Boolean, roomSize: Int, damping: Int, wet: Int)
+
+    external fun isReverbEnabled(): Boolean
+
+    external fun getReverbRoomSize(): Int
+
+    external fun getReverbDamping(): Int
+
+    external fun getReverbWet(): Int
+
     /** Обрабатывает PCM с микрофона (для мониторинга). */
     external fun processMicPcm(input: ShortArray): ShortArray
 

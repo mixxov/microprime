@@ -76,6 +76,12 @@ class FloatingService : Service() {
         audioPlayer.setBassBoost(prefs.bassEnabled, prefs.bassStrength)
         audioPlayer.setEq(prefs.eqLow, prefs.eqMid, prefs.eqHigh)
         audioPlayer.setStereoWidth(prefs.stereoWidth)
+        audioPlayer.setReverb(
+            prefs.reverbEnabled,
+            prefs.reverbRoomSize,
+            prefs.reverbDamping,
+            prefs.reverbWet
+        )
 
         // Бесконечное воспроизведение по умолчанию.
         audioPlayer.setRepeat(prefs.repeat)
@@ -125,6 +131,10 @@ class FloatingService : Service() {
             prefs.soundpadMode = audioPlayer.mode == AudioPlayer.MODE_SOUND
             prefs.shuffle = audioPlayer.isShuffleEnabled()
             prefs.repeat = audioPlayer.isRepeatEnabled()
+            prefs.reverbEnabled = audioPlayer.reverbEnabled
+            prefs.reverbRoomSize = audioPlayer.reverbRoomSize
+            prefs.reverbDamping = audioPlayer.reverbDamping
+            prefs.reverbWet = audioPlayer.reverbWet
         }
 
         // Уведомление запускаем после создания плеера — в нём уже есть
