@@ -58,9 +58,18 @@ class FloatingWindow(
 
     init {
         val density = context.resources.displayMetrics.density
-        x = ((context.resources.displayMetrics.widthPixels - (WIDTH_DP * density).toInt()) / 2)
-            .coerceAtLeast(0)
-        y = (60 * density).toInt()
+        // Если положение сохранено — восстанавливаем его, иначе ставим
+        // окно по центру сверху.
+        val savedX = prefs.windowX
+        val savedY = prefs.windowY
+        if (savedX >= 0 && savedY >= 0) {
+            x = savedX
+            y = savedY
+        } else {
+            x = ((context.resources.displayMetrics.widthPixels - (WIDTH_DP * density).toInt()) / 2)
+                .coerceAtLeast(0)
+            y = (60 * density).toInt()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -145,6 +154,10 @@ class FloatingWindow(
         playerView?.trackArtist = trackArtist
         playerView?.syncState()
 
+        // Сохраняем положение окна, чтобы после перезапуска оно было там же.
+        prefs.windowX = x
+        prefs.windowY = y
+
         try {
             windowManager.addView(view, params)
             added = true
@@ -215,6 +228,10 @@ class FloatingWindow(
 
         x = params.x
         y = params.y
+
+        // Сохраняем положение — окно вернётся туда же после перезапуска.
+        prefs.windowX = x
+        prefs.windowY = y
 
         try {
             root?.let { windowManager.updateViewLayout(it, params) }

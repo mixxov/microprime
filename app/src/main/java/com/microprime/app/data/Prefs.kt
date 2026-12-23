@@ -31,6 +31,8 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
         const val KEY_EQ_MID = "eq_mid"
         const val KEY_EQ_HIGH = "eq_high"
         const val KEY_STEREO_WIDTH = "stereo_width"
+        const val KEY_WINDOW_X = "window_x"
+        const val KEY_WINDOW_Y = "window_y"
 
         @Volatile
         private var instance: Prefs? = null
@@ -105,6 +107,22 @@ class Prefs private constructor(private val prefs: SharedPreferences) {
     var stereoWidth: Int
         get() = prefs.getInt(KEY_STEREO_WIDTH, 100).coerceIn(0, 200)
         set(value) = prefs.edit().putInt(KEY_STEREO_WIDTH, value.coerceIn(0, 200)).apply()
+
+    // --- Положение плавающего окна ---
+
+    /**
+     * X плавающего окна в пикселях.
+     *
+     * -1 — положение ещё не задано (первый запуск).
+     */
+    var windowX: Int
+        get() = prefs.getInt(KEY_WINDOW_X, -1)
+        set(value) = prefs.edit().putInt(KEY_WINDOW_X, value).apply()
+
+    /** Y плавающего окна в пикселях. */
+    var windowY: Int
+        get() = prefs.getInt(KEY_WINDOW_Y, -1)
+        set(value) = prefs.edit().putInt(KEY_WINDOW_Y, value).apply()
 
     // --- Онбординг ---
 

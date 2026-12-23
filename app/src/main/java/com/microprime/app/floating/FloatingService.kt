@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.media.app.NotificationCompat.MediaStyle
 import com.microprime.app.MainActivity
 import com.microprime.app.R
 import com.microprime.app.SetupActivity
@@ -35,6 +36,11 @@ class FloatingService : Service() {
 
     /** Управление аудиофокусом — чтобы не перебивать другие приложения. */
     private var focus: AudioFocusController? = null
+
+    /**
+     * Медиа-сессия — системные кнопки (гарнитура, Bluetooth, блокировка).
+     */
+    private var mediaSession: MediaSessionController? = null
 
     /** Была ли музыка запущена до потери фокуса (чтобы возобновить). */
     private var resumeAfterFocus = false
@@ -72,6 +78,11 @@ class FloatingService : Service() {
         // Реакция на смену трека — обновляем заголовок в окне.
         audioPlayer.onTrackChanged = { index ->
             updateTrackInfo(index)
+            updateNotification()
+        }
+
+        // Реакция на play/pause — иконка в уведомлении и медиа-сессия.
+        audioPlayer.onPlayingChanged = {
             updateNotification()
         }
 
@@ -117,6 +128,39 @@ class FloatingService : Service() {
         }
         focus = fc
         fc.request()
+
+        // Медиа-сессия: кнопки гарнитуры, Bluetooth и экрана блокировки.
+        mediaSession = MediaSessionController(this, object : MediaSessionController.Callbacks {
+            override fun onPlay() {
+                player?.play()
+                updateNotification()
+            }
+
+            override fun onPause() {
+                player?.pause()
+                updateNotification()
+            }
+
+            override fun onNext() {
+                player?.next()
+                updateNotification()
+            }
+
+            override fun onPrevious() {
+                player?.previous()
+                updateNotification()
+            }
+
+            override fun onStop() {
+                stopSelf()
+            }
+
+            override fun onSeekTo(positionMs: Long) {
+                player?.seekTo(positionMs / 1000f)
+            }
+        })
+        updateMediaSession()
+        handler.postDelayed(sessionUpdater, 1000L)
 
         val w = FloatingWindow(this, audioPlayer, micMonitor, {
             // Пользователь закрыл окно — останавливаем сервис.
@@ -193,6 +237,22 @@ class FloatingService : Service() {
         return START_STICKY
     }
 
+    /**
+     * Периодическое обновление медиа-сессии.
+     *
+     * Позиция на экране блокировки должна двигаться, иначе там висит
+     * «00:00» и выглядит, что плеер сломан. Обновляем раз в секунду —
+     * этого хватает, чтобы ползунок полз, но не грузило систему.
+     */
+    private val sessionUpdater = object : Runnable {
+        override fun run() {
+            updateMediaSession()
+            handler.postDelayed(this, 1000L)
+        }
+    }
+
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
     /** Приложение на переднем плане изменилось. */
     private fun onForegroundAppChanged(packageName: String?) {
         val w = window ?: return
@@ -217,8 +277,10 @@ class FloatingService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(sessionUpdater)
         releaseWakeLock()
         focus?.abandon()
+        mediaSession?.release()
         watcher?.stop()
         window?.destroy()
         monitor?.stop()
@@ -355,6 +417,16 @@ class FloatingService : Service() {
             settingsPendingIntent()
         )
 
+        // MediaStyle: системная панель медиа показывает превью трека
+        // и работает с аппаратными кнопками гарнитуры.
+        mediaSession?.let { session ->
+            builder.setStyle(
+                MediaStyle()
+                    .setMediaSession(session.token)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+        }
+
         val built = builder.build()
         notificationManager.notify(1001, built)
         return built
@@ -363,7 +435,42 @@ class FloatingService : Service() {
     /** Обновляет уведомление (после смены трека или состояния play/pause). */
     private fun updateNotification() {
         notification = buildNotification()
+        updateMediaSession()
     }
+
+    /** Синхронизирует медиа-сессию с состоянием плеера. */
+    private fun updateMediaSession() {
+        val session = mediaSession ?: return
+        val p = player ?: return
+        val title = p.trackTitle().ifBlank { getString(R.string.app_name) }
+        val artist = p.trackArtist()
+        val artwork = currentArtwork()
+        session.updateTrack(title, artist, p.durationMs(), artwork)
+        session.updateState(
+            playing = p.isPlaying(),
+            positionMs = p.positionMs(),
+            durationMs = p.durationMs(),
+            speed = if (p.isPlaying()) 1f else 0f,
+        )
+    }
+
+    /**
+     * Обложка текущего трека.
+     *
+     * Читаем в фоне — иначе MediaMetadataRetriever на медленном хранилище
+     * задержит главный поток и подвигает интерфейс.
+     */
+    private fun currentArtwork(): android.graphics.Bitmap? {
+        val index = player?.currentIndex ?: return null
+        val tracks = prefs.tracks()
+        val path = tracks.getOrNull(index) ?: return null
+        return artworkCache.getOrPut(path) {
+            AlbumArtLoader.load(this, path)
+        }
+    }
+
+    /** Кэш обложек (путь -> обложка). */
+    private val artworkCache = LinkedHashMap<String, android.graphics.Bitmap?>(8, 0.75f, true)
 
     /** Текст для уведомления: «Исполнитель — Название» или «MicroPrime». */
     private fun currentTrackLabel(): String {

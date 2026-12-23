@@ -210,15 +210,20 @@ class AudioPlayer {
             priority = Thread.MAX_PRIORITY
             start()
         }
+        onPlayingChanged?.invoke(true)
     }
 
     fun pause() {
+        val wasPlaying = running
         running = false
         if (coreReady) {
             MicroPrimeNative.pause()
         }
         thread?.interrupt()
         thread = null
+        if (wasPlaying) {
+            onPlayingChanged?.invoke(false)
+        }
     }
 
     fun isPlaying(): Boolean = running && coreReady && MicroPrimeNative.isPlaying()
@@ -236,6 +241,7 @@ class AudioPlayer {
             if (running && coreReady) {
                 // Поток сам подхватит новый трек.
                 MicroPrimeNative.play()
+                onPlayingChanged?.invoke(true)
             }
         }
     }
@@ -247,6 +253,7 @@ class AudioPlayer {
         if (load(prevIndex)) {
             if (running && coreReady) {
                 MicroPrimeNative.play()
+                onPlayingChanged?.invoke(true)
             }
         }
     }
@@ -458,6 +465,7 @@ class AudioPlayer {
                 // по кругу, иначе — останавливаемся.
                 if (!repeat || trackCount <= 0) {
                     running = false
+                    onPlayingChanged?.invoke(false)
                     break
                 }
                 if (trackCount == 1) {
